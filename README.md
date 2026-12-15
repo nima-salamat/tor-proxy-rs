@@ -2,7 +2,7 @@
 
 A native Rust rewrite of TorProxy, using egui for the desktop interface.
 
-**Status: early foundation.** This is a clean implementation, not a feature-complete replacement yet. The original Python/PySide6 application remains the behavioral reference and must stay usable until each replacement subsystem has passed its acceptance tests.
+**Status: UI foundation.** The native desktop shell now has a navigable dashboard, feature-page layouts, a dark/light visual palette, and explicit runtime-readiness states. It is not a feature-complete replacement yet. The original Python/PySide6 application remains the behavioral reference and must stay usable until each replacement subsystem has passed its acceptance tests.
 
 ## Project decisions
 
