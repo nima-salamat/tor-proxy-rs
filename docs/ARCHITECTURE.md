@@ -11,6 +11,7 @@ The target is not a new Tor implementation. Tor remains the managed routing engi
 | Crate | Responsibility | Status |
 |---|---|---|
 | torproxy-core | Domain models, state contracts, configuration validation | Initial |
+| torproxy-tor | Isolated Tor process ownership, SAFECOOKIE ControlPort, bootstrap and bounded logs | First runtime slice |
 | torproxy-ui | egui presentation shell | Initial |
 | torproxy-desktop | Native executable and composition root | Initial |
 | torproxy-runtime (planned) | Application actor, commands, cancellation and service graph | Planned |

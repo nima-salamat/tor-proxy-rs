@@ -17,12 +17,14 @@ A feature is complete only when behavior, failure handling, persistence, and aut
 ## Main Tor connection
 
 - [ ] Tor bundle discovery and executable selection
-- [ ] torrc generation and Tor configuration verification
-- [ ] Owned process spawning, identity records and data-directory locking
-- [ ] SAFECOOKIE/Cookie ControlPort authentication
-- [ ] Startup deadlines and cancellation-safe shutdown
-- [ ] Bootstrap event handling and bounded log collection
-- [ ] Evidence-based READY calculation
+- [x] Isolated torrc generation with loopback-only SOCKS/ControlPort and optional DNSPort
+- [x] Owned child-process spawning, exclusive DataDirectory locking, and bounded stdout/stderr draining
+- [x] SAFECOOKIE ControlPort authentication with server-hash verification
+- [x] ControlPort/bootstrap startup deadlines and graceful shutdown with bounded forced termination
+- [x] Bootstrap progress polling and SOCKS protocol-level readiness verification
+- [ ] Cancellation-safe application lifecycle actor and full process identity reconciliation
+- [ ] ControlPort event subscriptions and privacy-safe event aggregation
+- [ ] Evidence-based READY calculation including independent Tor egress verification
 - [ ] Multi-target SOCKS health checks
 - [ ] Primary worker pool (1-4 instances)
 - [ ] Worker quality metrics, balancing and failover

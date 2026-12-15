@@ -1,0 +1,16 @@
+[package]
+name = "torproxy-tor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+fs2 = "0.4"
+hmac = "0.12"
+rand = "0.8"
+sha2 = "0.10"
+subtle = "2.6"
+thiserror.workspace = true
+tokio = { version = "1.48", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
+tracing.workspace = true

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/torproxy-core",
+    "crates/torproxy-tor",
     "crates/torproxy-ui",
     "crates/torproxy-desktop",
 ]

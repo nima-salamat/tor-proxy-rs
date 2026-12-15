@@ -1,5 +1,5 @@
 use eframe::egui::{self, Align, Color32, Layout, RichText, Vec2};
-use torproxy_core::{AppConfig, AppSnapshot, ConnectionState, ThemeMode};
+use torproxy_core::{AppConfig, AppSnapshot, ThemeMode};
 
 use crate::theme;
 
@@ -477,14 +477,12 @@ impl TorProxyApp {
 
 impl eframe::App for TorProxyApp {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = root_ui.ctx().clone();
-
-        egui::SidePanel::left("primary_navigation")
+        egui::Panel::left("primary_navigation")
             .resizable(false)
-            .exact_width(226.0)
-            .show(&ctx, |ui| self.render_navigation(ui));
+            .exact_size(226.0)
+            .show(root_ui, |ui| self.render_navigation(ui));
 
-        egui::CentralPanel::default().show(&ctx, |ui| {
+        egui::CentralPanel::default().show_inside(root_ui, |ui| {
             ui.set_min_width(560.0);
             ui.add_space(12.0);
             self.render_header(ui);

@@ -1,0 +1,617 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fs2::FileExt;
+use tokio::io::AsyncRead;
+use tokio::net::TcpStream;
+use tokio::process::{Child, Command};
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
+use tokio::time::{timeout, sleep, Instant};
+use tracing::{info, warn};
+
+use crate::config::TorLaunchConfig;
+use crate::control::TorControl;
+
+const LOG_CHANNEL_CAPACITY: usize = 512;
+const MAX_LOG_LINE_BYTES: usize = 8 * 1024;
+const CONTROL_RETRY_INTERVAL: Duration = Duration::from_millis(150);
+const CONTROL_CONNECT_TIMEOUT: Duration = Duration::from_millis(350);
+const SOCKS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TorLogStream {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorLogLine {
+    pub stream: TorLogStream,
+    pub line: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorStartReport {
+    pub pid: u32,
+    pub socks_address: String,
+    pub control_address: String,
+    pub bootstrap_duration: Duration,
+    /// Bootstrap and SOCKS protocol checks are not a positive Tor egress check.
+    pub egress_verified: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorStopReport {
+    pub pid: u32,
+    pub graceful: bool,
+    pub forced: bool,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum TorError {
+    #[error("Tor launch configuration is invalid: {0}")]
+    InvalidConfig(#[from] crate::config::TorConfigError),
+    #[error("Tor executable does not exist or is not a regular file: {0}")]
+    InvalidExecutable(PathBuf),
+    #[error("Tor data directory must not be a symbolic link: {0}")]
+    DataDirectorySymlink(PathBuf),
+    #[error("Tor data directory is not a directory: {0}")]
+    DataDirectoryNotDirectory(PathBuf),
+    #[error("Tor data directory is already owned by another TorProxy instance: {0}")]
+    DataDirectoryInUse(PathBuf),
+    #[error("Tor exited before becoming ready (process status: {0})")]
+    ExitedBeforeReady(String),
+    #[error("Timed out waiting for Tor ControlPort to become available")]
+    ControlPortTimeout,
+    #[error("Timed out waiting for Tor bootstrap to complete")]
+    BootstrapTimeout,
+    #[error("Tor ControlPort error: {0}")]
+    ControlPort(String),
+    #[error("Tor SOCKS listener did not complete its protocol handshake: {0}")]
+    SocksHandshake(String),
+    #[error("Tor process did not exit after forced termination")]
+    ProcessCouldNotBeReaped,
+    #[error("Tor process has no operating-system process identifier")]
+    MissingProcessId,
+    #[error("Tor filesystem path cannot be represented safely in torrc: {0}")]
+    InvalidTorrcPath(PathBuf),
+    #[error("Could not create a unique Tor configuration file")]
+    TorrcNameExhausted,
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+/// Owns one child Tor process, its ControlPort connection, and its exclusive
+/// DataDirectory lock. Dropping this object requests child termination through
+/// Tokio's kill-on-drop guard; normal application shutdown should call stop.
+pub struct TorProcess {
+    child: Child,
+    control: TorControl,
+    config: TorLaunchConfig,
+    pid: u32,
+    start_report: TorStartReport,
+    logs: broadcast::Sender<TorLogLine>,
+    log_tasks: Vec<JoinHandle<()>>,
+    torrc_path: PathBuf,
+    _data_directory_lock: File,
+}
+
+impl TorProcess {
+    /// Spawn and supervise a Tor client until bootstrap and local SOCKS
+    /// protocol readiness have both been observed.
+    ///
+    /// The method never launches a shell command, never adopts an existing PID,
+    /// and never binds a Tor listener beyond 127.0.0.1.
+    pub async fn start(config: TorLaunchConfig) -> Result<Self, TorError> {
+        config.validate()?;
+
+        let executable = config.executable.canonicalize()?;
+        if !executable.is_file() {
+            return Err(TorError::InvalidExecutable(executable));
+        }
+
+        let data_directory = prepare_data_directory(&config.data_directory)?;
+        let data_directory_lock = acquire_data_directory_lock(&data_directory)?;
+        let torrc_path = write_torrc(&config, &data_directory)?;
+
+        let mut command = Command::new(&executable);
+        command
+            .arg("-f")
+            .arg(&torrc_path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+
+        #[cfg(windows)]
+        command.creation_flags(0x0800_0000);
+
+        info!(
+            executable = %executable.display(),
+            socks_port = config.socks_port,
+            control_port = config.control_port,
+            data_directory = %data_directory.display(),
+            "Starting an isolated Tor client process"
+        );
+
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(error) => {
+                let _ = fs::remove_file(&torrc_path);
+                return Err(TorError::Io(error));
+            }
+        };
+        let pid = match child.id() {
+            Some(pid) => pid,
+            None => {
+                let _ = child.kill().await;
+                let _ = fs::remove_file(&torrc_path);
+                return Err(TorError::MissingProcessId);
+            }
+        };
+
+        let (logs, _) = broadcast::channel(LOG_CHANNEL_CAPACITY);
+        let mut log_tasks = Vec::with_capacity(2);
+        if let Some(stdout) = child.stdout.take() {
+            log_tasks.push(spawn_log_reader(stdout, TorLogStream::Stdout, logs.clone()));
+        }
+        if let Some(stderr) = child.stderr.take() {
+            log_tasks.push(spawn_log_reader(stderr, TorLogStream::Stderr, logs.clone()));
+        }
+
+        let cookie_path = data_directory.join("control_auth_cookie");
+        let control_result = async {
+            let stream = wait_for_control_port(
+                &mut child,
+                config.control_port,
+                config.startup_timeout,
+            )
+            .await?;
+
+            let mut control = TorControl::authenticate(stream, &cookie_path)
+                .await
+                .map_err(TorError::ControlPort)?;
+
+            let bootstrap_started = Instant::now();
+            let deadline = bootstrap_started + config.startup_timeout;
+            loop {
+                if let Some(status) = child.try_wait()? {
+                    return Err(TorError::ExitedBeforeReady(status.to_string()));
+                }
+                if Instant::now() >= deadline {
+                    return Err(TorError::BootstrapTimeout);
+                }
+
+                let (progress, summary) =
+                    timeout_at_control_deadline(&mut control, deadline).await?;
+                info!(pid, progress, summary = %summary, "Tor bootstrap progress");
+
+                if progress >= 100 {
+                    verify_socks_listener(config.socks_port).await?;
+                    if let Some(status) = child.try_wait()? {
+                        return Err(TorError::ExitedBeforeReady(status.to_string()));
+                    }
+                    return Ok((control, bootstrap_started.elapsed()));
+                }
+
+                sleep(CONTROL_RETRY_INTERVAL).await;
+            }
+        }
+        .await;
+
+        match control_result {
+            Ok((control, bootstrap_duration)) => {
+                let start_report = TorStartReport {
+                    pid,
+                    socks_address: format!("127.0.0.1:{}", config.socks_port),
+                    control_address: format!("127.0.0.1:{}", config.control_port),
+                    bootstrap_duration,
+                    egress_verified: false,
+                };
+
+                info!(
+                    pid,
+                    bootstrap_ms = bootstrap_duration.as_millis(),
+                    "Tor bootstrapped and its local SOCKS listener passed protocol verification"
+                );
+
+                Ok(Self {
+                    child,
+                    control,
+                    config,
+                    pid,
+                    start_report,
+                    logs,
+                    log_tasks,
+                    torrc_path,
+                    _data_directory_lock: data_directory_lock,
+                })
+            }
+            Err(error) => {
+                warn!(pid, error = %error, "Tor failed to become ready; terminating only the child owned by this manager");
+                let _ = child.kill().await;
+                for task in &log_tasks {
+                    task.abort();
+                }
+                let _ = fs::remove_file(&torrc_path);
+                Err(error)
+            }
+        }
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn start_report(&self) -> &TorStartReport {
+        &self.start_report
+    }
+
+    pub fn subscribe_logs(&self) -> broadcast::Receiver<TorLogLine> {
+        self.logs.subscribe()
+    }
+
+    /// Ask Tor to rotate circuits for subsequent streams. Tor itself applies
+    /// its NEWNYM rate limit; callers must surface a rejected response.
+    pub async fn new_identity(&mut self) -> Result<(), TorError> {
+        self.control
+            .new_identity()
+            .await
+            .map_err(TorError::ControlPort)
+    }
+
+    pub async fn is_running(&mut self) -> Result<bool, TorError> {
+        Ok(self.child.try_wait()?.is_none())
+    }
+
+    /// Stop the owned Tor child gracefully, escalating to a direct child kill
+    /// only after the configured timeout, and reap it before releasing locks.
+    pub async fn stop(mut self) -> Result<TorStopReport, TorError> {
+        let graceful_request = self.control.signal_shutdown().await.is_ok();
+        let wait_result = timeout(self.config.shutdown_timeout, self.child.wait()).await;
+
+        let (forced, status) = match wait_result {
+            Ok(Ok(status)) => (false, status),
+            Ok(Err(error)) => {
+                if self.child.try_wait()?.is_none() {
+                    self.child.kill().await?;
+                }
+                return Err(TorError::Io(error));
+            }
+            Err(_) => {
+                let status = if let Some(status) = self.child.try_wait()? {
+                    status
+                } else {
+                    // Child::kill also waits for and reaps the process. Do not
+                    // release the DataDirectory lock while the owned Tor child
+                    // could still be alive.
+                    self.child.kill().await?;
+                    self.child
+                        .try_wait()?
+                        .ok_or(TorError::ProcessCouldNotBeReaped)?
+                };
+                (true, status)
+            }
+        };
+
+        for task in &self.log_tasks {
+            task.abort();
+        }
+        let _ = fs::remove_file(&self.torrc_path);
+
+        Ok(TorStopReport {
+            pid: self.pid,
+            graceful: graceful_request && !forced,
+            forced,
+            exit_code: status.code(),
+        })
+    }
+}
+
+impl Drop for TorProcess {
+    fn drop(&mut self) {
+        for task in &self.log_tasks {
+            task.abort();
+        }
+        let _ = fs::remove_file(&self.torrc_path);
+    }
+}
+
+fn prepare_data_directory(path: &Path) -> Result<PathBuf, TorError> {
+    if let Ok(metadata) = fs::symlink_metadata(path) {
+        if metadata.file_type().is_symlink() {
+            return Err(TorError::DataDirectorySymlink(path.to_path_buf()));
+        }
+    }
+
+    fs::create_dir_all(path)?;
+    let canonical = path.canonicalize()?;
+    if !canonical.is_dir() {
+        return Err(TorError::DataDirectoryNotDirectory(canonical));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&canonical, fs::Permissions::from_mode(0o700))?;
+    }
+
+    Ok(canonical)
+}
+
+fn acquire_data_directory_lock(data_directory: &Path) -> Result<File, TorError> {
+    let path = data_directory.join(".torproxy.lock");
+    let mut lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&path)?;
+
+    FileExt::try_lock_exclusive(&lock).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::WouldBlock {
+            TorError::DataDirectoryInUse(data_directory.to_path_buf())
+        } else {
+            TorError::Io(error)
+        }
+    })?;
+
+    lock.set_len(0)?;
+    writeln!(lock, "owner_pid={}", std::process::id())?;
+    lock.sync_all()?;
+    Ok(lock)
+}
+
+fn write_torrc(
+    config: &TorLaunchConfig,
+    data_directory: &Path,
+) -> Result<PathBuf, TorError> {
+    let data_value = torrc_quote(data_directory)?;
+    let cookie_path = data_directory.join("control_auth_cookie");
+    let cookie_value = torrc_quote(&cookie_path)?;
+
+    let mut contents = format!(
+        "DataDirectory {data_value}\n\
+         ClientOnly 1\n\
+         SafeLogging 1\n\
+         Log notice stdout\n\
+         SocksPort 127.0.0.1:{}\n\
+         ControlPort 127.0.0.1:{}\n\
+         CookieAuthentication 1\n\
+         CookieAuthFile {cookie_value}\n",
+        config.socks_port, config.control_port
+    );
+
+    if let Some(port) = config.dns_port {
+        contents.push_str(&format!("DNSPort 127.0.0.1:{port}\n"));
+    }
+
+    if !config.bridges.is_empty() {
+        contents.push_str("UseBridges 1\n");
+        for bridge in &config.bridges {
+            contents.push_str("Bridge ");
+            contents.push_str(bridge.trim());
+            contents.push('\n');
+        }
+    }
+
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+
+    for attempt in 0..8_u8 {
+        let path = data_directory.join(format!(
+            "torrc.generated.{}.{}.{}.conf",
+            std::process::id(),
+            nonce,
+            attempt
+        ));
+
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+
+        match options.open(&path) {
+            Ok(mut file) => {
+                if let Err(error) = file
+                    .write_all(contents.as_bytes())
+                    .and_then(|()| file.sync_all())
+                {
+                    let _ = fs::remove_file(&path);
+                    return Err(TorError::Io(error));
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(TorError::Io(error)),
+        }
+    }
+
+    Err(TorError::TorrcNameExhausted)
+}
+
+fn torrc_quote(path: &Path) -> Result<String, TorError> {
+    let value = path
+        .to_str()
+        .ok_or_else(|| TorError::InvalidTorrcPath(path.to_path_buf()))?;
+
+    if value
+        .chars()
+        .any(|character| character == '\n' || character == '\r' || character == '\0')
+    {
+        return Err(TorError::InvalidTorrcPath(path.to_path_buf()));
+    }
+
+    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
+    Ok(format!("\"{escaped}\""))
+}
+
+async fn wait_for_control_port(
+    child: &mut Child,
+    control_port: u16,
+    startup_timeout: Duration,
+) -> Result<TcpStream, TorError> {
+    let deadline = Instant::now() + startup_timeout;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Err(TorError::ExitedBeforeReady(status.to_string()));
+        }
+
+        match timeout(
+            CONTROL_CONNECT_TIMEOUT,
+            TcpStream::connect(("127.0.0.1", control_port)),
+        )
+        .await
+        {
+            Ok(Ok(stream)) => {
+                stream.set_nodelay(true)?;
+                return Ok(stream);
+            }
+            Ok(Err(_)) | Err(_) => {}
+        }
+
+        if Instant::now() >= deadline {
+            return Err(TorError::ControlPortTimeout);
+        }
+
+        sleep(CONTROL_RETRY_INTERVAL).await;
+    }
+}
+
+async fn timeout_at_control_deadline(
+    control: &mut TorControl,
+    deadline: Instant,
+) -> Result<(u8, String), TorError> {
+    timeout(deadline.saturating_duration_since(Instant::now()), control.bootstrap_status())
+        .await
+        .map_err(|_| TorError::BootstrapTimeout)?
+        .map_err(TorError::ControlPort)
+}
+
+async fn verify_socks_listener(port: u16) -> Result<(), TorError> {
+    let result = timeout(SOCKS_HANDSHAKE_TIMEOUT, async {
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await?;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        stream.write_all(&[0x05, 0x01, 0x00]).await?;
+        let mut response = [0_u8; 2];
+        stream.read_exact(&mut response).await?;
+        Ok::<[u8; 2], std::io::Error>(response)
+    })
+    .await
+    .map_err(|_| TorError::SocksHandshake("SOCKS handshake timed out".to_owned()))?
+    .map_err(|error| TorError::SocksHandshake(error.to_string()))?;
+
+    if result != [0x05, 0x00] {
+        return Err(TorError::SocksHandshake(
+            "Tor did not accept the no-authentication method".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn spawn_log_reader<R>(
+    stream: R,
+    source: TorLogStream,
+    sender: broadcast::Sender<TorLogLine>,
+) -> JoinHandle<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+
+        let mut reader = stream;
+        let mut chunk = [0_u8; 4 * 1024];
+        let mut line = Vec::with_capacity(512);
+        let mut truncated = false;
+
+        loop {
+            let count = match reader.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) => {
+                    let _ = sender.send(TorLogLine {
+                        stream: source,
+                        line: format!("Log pipe read failed: {error}"),
+                    });
+                    return;
+                }
+            };
+
+            for byte in &chunk[..count] {
+                if *byte == b'\n' {
+                    emit_log_line(&sender, source, &line, truncated);
+                    line.clear();
+                    truncated = false;
+                } else if line.len() < MAX_LOG_LINE_BYTES {
+                    line.push(*byte);
+                } else {
+                    truncated = true;
+                }
+            }
+        }
+
+        if !line.is_empty() || truncated {
+            emit_log_line(&sender, source, &line, truncated);
+        }
+    })
+}
+
+fn emit_log_line(
+    sender: &broadcast::Sender<TorLogLine>,
+    source: TorLogStream,
+    bytes: &[u8],
+    truncated: bool,
+) {
+    let mut line = String::from_utf8_lossy(bytes).trim_end_matches('\r').to_owned();
+    if truncated {
+        line.push_str(" …[line truncated]");
+    }
+    let _ = sender.send(TorLogLine {
+        stream: source,
+        line,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{emit_log_line, torrc_quote};
+    use crate::TorLogStream;
+    use std::path::Path;
+    use tokio::sync::broadcast;
+
+    #[test]
+    fn torrc_path_escaping_protects_quotes_and_backslashes() {
+        let quoted = torrc_quote(Path::new(r#"C:\Tor "Stable"\Data"#))
+            .expect("valid path should be quoted");
+        assert_eq!(quoted, r#""C:\\Tor \"Stable\"\\Data""#);
+    }
+
+    #[test]
+    fn torrc_paths_cannot_inject_additional_options() {
+        #[cfg(unix)]
+        {
+            let path = Path::new("/tmp/tor-data\nControlPort 0");
+            assert!(torrc_quote(path).is_err());
+        }
+    }
+
+    #[test]
+    fn tor_logs_are_truncated_to_a_safe_bounded_line() {
+        let (sender, mut receiver) = broadcast::channel(1);
+        emit_log_line(&sender, TorLogStream::Stdout, b"notice", true);
+        let line = receiver.try_recv().expect("log line should be delivered");
+        assert!(line.line.ends_with("…[line truncated]"));
+    }
+}
