@@ -26,18 +26,6 @@ impl Page {
 
     const NETWORK: [Self; 2] = [Self::Privacy, Self::Tunnel];
 
-    const ALL: [Self; 9] = [
-        Self::Home,
-        Self::CustomTor,
-        Self::DeveloperTor,
-        Self::Bridges,
-        Self::OnionServices,
-        Self::Privacy,
-        Self::Bundles,
-        Self::Tunnel,
-        Self::Settings,
-    ];
-
     fn title(self) -> &'static str {
         match self {
             Self::Home => "Overview",
