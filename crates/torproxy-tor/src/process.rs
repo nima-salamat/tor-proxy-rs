@@ -351,10 +351,10 @@ impl Drop for TorProcess {
 }
 
 fn prepare_data_directory(path: &Path) -> Result<PathBuf, TorError> {
-    if let Ok(metadata) = fs::symlink_metadata(path) {
-        if metadata.file_type().is_symlink() {
-            return Err(TorError::DataDirectorySymlink(path.to_path_buf()));
-        }
+    if let Ok(metadata) = fs::symlink_metadata(path)
+        && metadata.file_type().is_symlink()
+    {
+        return Err(TorError::DataDirectorySymlink(path.to_path_buf()));
     }
 
     fs::create_dir_all(path)?;
@@ -505,12 +505,9 @@ async fn wait_for_control_port(
             _ = wait_for_cancellation(cancel) => return Err(TorError::Cancelled),
         };
 
-        match connection {
-            Ok(Ok(stream)) => {
-                stream.set_nodelay(true)?;
-                return Ok(stream);
-            }
-            Ok(Err(_)) | Err(_) => {}
+        if let Ok(Ok(stream)) = connection {
+            stream.set_nodelay(true)?;
+            return Ok(stream);
         }
 
         if Instant::now() >= deadline {

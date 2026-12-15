@@ -186,11 +186,7 @@ async fn run_actor(
 
                 match result {
                     Ok(started) if cancel_requested => {
-                        let stop_result = started
-                            .stop()
-                            .await
-                            .map(Some)
-                            .map_err(runtime_tor_error);
+                        let stop_result = started.stop().await.map(Some).map_err(runtime_tor_error);
                         if let Some(disconnect_response) = disconnect_response {
                             let _ = disconnect_response.send(stop_result.clone());
                         }
@@ -421,7 +417,10 @@ fn push_log(sender: &watch::Sender<RuntimeSnapshot>, log: TorLogLine) {
     });
 }
 
-fn set_state_from_stop<T>(sender: &watch::Sender<RuntimeSnapshot>, result: Result<T, RuntimeError>) {
+fn set_state_from_stop<T>(
+    sender: &watch::Sender<RuntimeSnapshot>,
+    result: Result<T, RuntimeError>,
+) {
     match result {
         Ok(_) => set_state(sender, RuntimeState::Stopped),
         Err(error) => set_state(
@@ -440,13 +439,17 @@ fn runtime_tor_error(error: torproxy_tor::TorError) -> RuntimeError {
 #[cfg(test)]
 mod tests {
     use super::{RuntimeError, RuntimeState, spawn_tor_runtime};
-    use torproxy_tor::TorLaunchConfig;
     use std::path::PathBuf;
     use std::time::Duration;
+    use torproxy_tor::TorLaunchConfig;
 
     fn invalid_config() -> TorLaunchConfig {
-        let mut config =
-            TorLaunchConfig::new(PathBuf::from("missing-tor"), PathBuf::from("test-data"), 19_155, 19_156);
+        let mut config = TorLaunchConfig::new(
+            PathBuf::from("missing-tor"),
+            PathBuf::from("test-data"),
+            19_155,
+            19_156,
+        );
         config.startup_timeout = Duration::from_secs(1);
         config
     }
