@@ -11,7 +11,7 @@ A feature is complete only when behavior, failure handling, persistence, and aut
 - [x] Native egui executable shell
 - [x] English-only interface decision
 - [ ] Persistent configuration store and schema migration
-- [ ] Typed command/event bus and application supervisor
+- [x] Typed primary Tor commands, state snapshots and lifecycle actor (UI wiring remains pending)
 - [ ] Automated UI screenshot/layout tests
 
 ## Main Tor connection
@@ -22,7 +22,8 @@ A feature is complete only when behavior, failure handling, persistence, and aut
 - [x] SAFECOOKIE ControlPort authentication with server-hash verification
 - [x] ControlPort/bootstrap startup deadlines and graceful shutdown with bounded forced termination
 - [x] Bootstrap progress polling and SOCKS protocol-level readiness verification
-- [ ] Cancellation-safe application lifecycle actor and full process identity reconciliation
+- [x] Cancellation-safe primary Tor startup and disconnect actor
+- [ ] Full process identity reconciliation and external process ownership checks
 - [ ] ControlPort event subscriptions and privacy-safe event aggregation
 - [ ] Evidence-based READY calculation including independent Tor egress verification
 - [ ] Multi-target SOCKS health checks

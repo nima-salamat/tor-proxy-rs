@@ -1,0 +1,11 @@
+[package]
+name = "torproxy-runtime"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync"] }
+torproxy-tor = { path = "../torproxy-tor" }

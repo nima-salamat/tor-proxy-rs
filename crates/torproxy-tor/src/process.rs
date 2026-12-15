@@ -8,7 +8,7 @@ use fs2::FileExt;
 use tokio::io::AsyncRead;
 use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
@@ -64,6 +64,8 @@ pub enum TorError {
     DataDirectoryNotDirectory(PathBuf),
     #[error("Tor data directory is already owned by another TorProxy instance: {0}")]
     DataDirectoryInUse(PathBuf),
+    #[error("Tor startup was cancelled")]
+    Cancelled,
     #[error("Tor exited before becoming ready (process status: {0})")]
     ExitedBeforeReady(String),
     #[error("Timed out waiting for Tor ControlPort to become available")]
@@ -108,6 +110,20 @@ impl TorProcess {
     /// The method never launches a shell command, never adopts an existing PID,
     /// and never binds a Tor listener beyond 127.0.0.1.
     pub async fn start(config: TorLaunchConfig) -> Result<Self, TorError> {
+        let (_cancel_sender, cancel_receiver) = watch::channel(false);
+        Self::start_with_cancel(config, cancel_receiver).await
+    }
+
+    /// Start Tor with an explicit cancellation channel. Cancelling startup
+    /// terminates and reaps only the child spawned by this call before the
+    /// DataDirectory lock is released.
+    pub async fn start_with_cancel(
+        config: TorLaunchConfig,
+        mut cancel: watch::Receiver<bool>,
+    ) -> Result<Self, TorError> {
+        if *cancel.borrow() {
+            return Err(TorError::Cancelled);
+        }
         config.validate()?;
 
         let executable = config.executable.canonicalize()?;
@@ -166,13 +182,20 @@ impl TorProcess {
 
         let cookie_path = data_directory.join("control_auth_cookie");
         let control_result = async {
-            let stream =
-                wait_for_control_port(&mut child, config.control_port, config.startup_timeout)
-                    .await?;
+            let stream = wait_for_control_port(
+                &mut child,
+                config.control_port,
+                config.startup_timeout,
+                &mut cancel,
+            )
+            .await?;
 
-            let mut control = TorControl::authenticate(stream, &cookie_path)
-                .await
-                .map_err(TorError::ControlPort)?;
+            let mut control = tokio::select! {
+                result = TorControl::authenticate(stream, &cookie_path) => {
+                    result.map_err(TorError::ControlPort)?
+                }
+                _ = wait_for_cancellation(&mut cancel) => return Err(TorError::Cancelled),
+            };
 
             let bootstrap_started = Instant::now();
             let deadline = bootstrap_started + config.startup_timeout;
@@ -184,19 +207,27 @@ impl TorProcess {
                     return Err(TorError::BootstrapTimeout);
                 }
 
-                let (progress, summary) =
-                    timeout_at_control_deadline(&mut control, deadline).await?;
+                let (progress, summary) = tokio::select! {
+                    result = timeout_at_control_deadline(&mut control, deadline) => result?,
+                    _ = wait_for_cancellation(&mut cancel) => return Err(TorError::Cancelled),
+                };
                 info!(pid, progress, summary = %summary, "Tor bootstrap progress");
 
                 if progress >= 100 {
-                    verify_socks_listener(config.socks_port).await?;
+                    tokio::select! {
+                        result = verify_socks_listener(config.socks_port) => result?,
+                        _ = wait_for_cancellation(&mut cancel) => return Err(TorError::Cancelled),
+                    }
                     if let Some(status) = child.try_wait()? {
                         return Err(TorError::ExitedBeforeReady(status.to_string()));
                     }
                     return Ok((control, bootstrap_started.elapsed()));
                 }
 
-                sleep(CONTROL_RETRY_INTERVAL).await;
+                tokio::select! {
+                    _ = sleep(CONTROL_RETRY_INTERVAL) => {}
+                    _ = wait_for_cancellation(&mut cancel) => return Err(TorError::Cancelled),
+                }
             }
         }
         .await;
@@ -454,19 +485,27 @@ async fn wait_for_control_port(
     child: &mut Child,
     control_port: u16,
     startup_timeout: Duration,
+    cancel: &mut watch::Receiver<bool>,
 ) -> Result<TcpStream, TorError> {
     let deadline = Instant::now() + startup_timeout;
     loop {
+        if *cancel.borrow() {
+            return Err(TorError::Cancelled);
+        }
         if let Some(status) = child.try_wait()? {
             return Err(TorError::ExitedBeforeReady(status.to_string()));
         }
 
-        match timeout(
+        let connect_attempt = timeout(
             CONTROL_CONNECT_TIMEOUT,
             TcpStream::connect(("127.0.0.1", control_port)),
-        )
-        .await
-        {
+        );
+        let connection = tokio::select! {
+            result = connect_attempt => result,
+            _ = wait_for_cancellation(cancel) => return Err(TorError::Cancelled),
+        };
+
+        match connection {
             Ok(Ok(stream)) => {
                 stream.set_nodelay(true)?;
                 return Ok(stream);
@@ -478,7 +517,18 @@ async fn wait_for_control_port(
             return Err(TorError::ControlPortTimeout);
         }
 
-        sleep(CONTROL_RETRY_INTERVAL).await;
+        tokio::select! {
+            _ = sleep(CONTROL_RETRY_INTERVAL) => {}
+            _ = wait_for_cancellation(cancel) => return Err(TorError::Cancelled),
+        }
+    }
+}
+
+async fn wait_for_cancellation(cancel: &mut watch::Receiver<bool>) {
+    while !*cancel.borrow() {
+        if cancel.changed().await.is_err() {
+            return;
+        }
     }
 }
 
