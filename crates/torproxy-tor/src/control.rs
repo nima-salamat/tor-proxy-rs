@@ -12,10 +12,8 @@ use tokio::time::timeout;
 const CONTROL_COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 const MAX_CONTROL_LINE_BYTES: usize = 16 * 1024;
 const MAX_CONTROL_REPLY_LINES: usize = 64;
-const SERVER_TO_CONTROLLER: &[u8] =
-    b"Tor safe cookie authentication server-to-controller hash";
-const CONTROLLER_TO_SERVER: &[u8] =
-    b"Tor safe cookie authentication controller-to-server hash";
+const SERVER_TO_CONTROLLER: &[u8] = b"Tor safe cookie authentication server-to-controller hash";
+const CONTROLLER_TO_SERVER: &[u8] = b"Tor safe cookie authentication controller-to-server hash";
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -190,17 +188,16 @@ impl TorControl {
         if reply.code == 250 {
             Ok(())
         } else {
-            Err(format!(
-                "Tor rejected NEWNYM with status {}",
-                reply.code
-            ))
+            Err(format!("Tor rejected NEWNYM with status {}", reply.code))
         }
     }
 
     async fn command(&mut self, command: &str) -> Result<ControlReply, String> {
         if command.is_empty()
             || command.len() > 4_096
-            || command.bytes().any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
+            || command
+                .bytes()
+                .any(|byte| byte == b'\r' || byte == b'\n' || byte == 0)
         {
             return Err("Refused an invalid Tor ControlPort command".to_owned());
         }
@@ -285,8 +282,7 @@ impl TorControl {
         while matches!(bytes.last(), Some(b'\n' | b'\r')) {
             bytes.pop();
         }
-        String::from_utf8(bytes)
-            .map_err(|_| "Tor ControlPort returned non-UTF-8 data".to_owned())
+        String::from_utf8(bytes).map_err(|_| "Tor ControlPort returned non-UTF-8 data".to_owned())
     }
 }
 
@@ -336,7 +332,7 @@ fn decode_hex(value: &str) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_hex, encode_hex, field, hmac_sha256, SERVER_TO_CONTROLLER};
+    use super::{SERVER_TO_CONTROLLER, decode_hex, encode_hex, field, hmac_sha256};
 
     #[test]
     fn hexadecimal_encoding_round_trips() {
@@ -353,7 +349,10 @@ mod tests {
     #[test]
     fn protocol_fields_are_parsed_without_reordering() {
         assert_eq!(
-            field("AUTHCHALLENGE SERVERHASH=ABCD SERVERNONCE=1234", "SERVERHASH"),
+            field(
+                "AUTHCHALLENGE SERVERHASH=ABCD SERVERNONCE=1234",
+                "SERVERHASH"
+            ),
             Some("ABCD")
         );
     }

@@ -8,6 +8,4 @@ mod control;
 mod process;
 
 pub use config::{TorConfigError, TorLaunchConfig};
-pub use process::{
-    TorError, TorLogLine, TorLogStream, TorProcess, TorStartReport, TorStopReport,
-};
+pub use process::{TorError, TorLogLine, TorLogStream, TorProcess, TorStartReport, TorStopReport};

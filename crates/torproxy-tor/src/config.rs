@@ -56,15 +56,11 @@ impl TorLaunchConfig {
             return Err(TorConfigError::DuplicatePorts);
         }
 
-        if !(Duration::from_secs(5)..=Duration::from_secs(600))
-            .contains(&self.startup_timeout)
-        {
+        if !(Duration::from_secs(5)..=Duration::from_secs(600)).contains(&self.startup_timeout) {
             return Err(TorConfigError::InvalidStartupTimeout);
         }
 
-        if !(Duration::from_secs(1)..=Duration::from_secs(60))
-            .contains(&self.shutdown_timeout)
-        {
+        if !(Duration::from_secs(1)..=Duration::from_secs(60)).contains(&self.shutdown_timeout) {
             return Err(TorConfigError::InvalidShutdownTimeout);
         }
 
@@ -140,7 +136,9 @@ mod tests {
     #[test]
     fn bridge_newline_injection_is_rejected() {
         let mut value = config();
-        value.bridges.push("obfs4 127.0.0.1:1\nControlPort 0".to_owned());
+        value
+            .bridges
+            .push("obfs4 127.0.0.1:1\nControlPort 0".to_owned());
         assert_eq!(value.validate(), Err(TorConfigError::InvalidBridgeRecord));
     }
 
@@ -148,9 +146,6 @@ mod tests {
     fn timeouts_are_bounded() {
         let mut value = config();
         value.startup_timeout = Duration::from_secs(1);
-        assert_eq!(
-            value.validate(),
-            Err(TorConfigError::InvalidStartupTimeout)
-        );
+        assert_eq!(value.validate(), Err(TorConfigError::InvalidStartupTimeout));
     }
 }

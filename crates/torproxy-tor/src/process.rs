@@ -10,7 +10,7 @@ use tokio::net::TcpStream;
 use tokio::process::{Child, Command};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
-use tokio::time::{timeout, sleep, Instant};
+use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
 
 use crate::config::TorLaunchConfig;
@@ -166,12 +166,9 @@ impl TorProcess {
 
         let cookie_path = data_directory.join("control_auth_cookie");
         let control_result = async {
-            let stream = wait_for_control_port(
-                &mut child,
-                config.control_port,
-                config.startup_timeout,
-            )
-            .await?;
+            let stream =
+                wait_for_control_port(&mut child, config.control_port, config.startup_timeout)
+                    .await?;
 
             let mut control = TorControl::authenticate(stream, &cookie_path)
                 .await
@@ -367,10 +364,7 @@ fn acquire_data_directory_lock(data_directory: &Path) -> Result<File, TorError> 
     Ok(lock)
 }
 
-fn write_torrc(
-    config: &TorLaunchConfig,
-    data_directory: &Path,
-) -> Result<PathBuf, TorError> {
+fn write_torrc(config: &TorLaunchConfig, data_directory: &Path) -> Result<PathBuf, TorError> {
     let data_value = torrc_quote(data_directory)?;
     let cookie_path = data_directory.join("control_auth_cookie");
     let cookie_value = torrc_quote(&cookie_path)?;
@@ -492,10 +486,13 @@ async fn timeout_at_control_deadline(
     control: &mut TorControl,
     deadline: Instant,
 ) -> Result<(u8, String), TorError> {
-    timeout(deadline.saturating_duration_since(Instant::now()), control.bootstrap_status())
-        .await
-        .map_err(|_| TorError::BootstrapTimeout)?
-        .map_err(TorError::ControlPort)
+    timeout(
+        deadline.saturating_duration_since(Instant::now()),
+        control.bootstrap_status(),
+    )
+    .await
+    .map_err(|_| TorError::BootstrapTimeout)?
+    .map_err(TorError::ControlPort)
 }
 
 async fn verify_socks_listener(port: u16) -> Result<(), TorError> {
@@ -574,7 +571,9 @@ fn emit_log_line(
     bytes: &[u8],
     truncated: bool,
 ) {
-    let mut line = String::from_utf8_lossy(bytes).trim_end_matches('\r').to_owned();
+    let mut line = String::from_utf8_lossy(bytes)
+        .trim_end_matches('\r')
+        .to_owned();
     if truncated {
         line.push_str(" …[line truncated]");
     }
@@ -593,8 +592,8 @@ mod tests {
 
     #[test]
     fn torrc_path_escaping_protects_quotes_and_backslashes() {
-        let quoted = torrc_quote(Path::new(r#"C:\Tor "Stable"\Data"#))
-            .expect("valid path should be quoted");
+        let quoted =
+            torrc_quote(Path::new(r#"C:\Tor "Stable"\Data"#)).expect("valid path should be quoted");
         assert_eq!(quoted, r#""C:\\Tor \"Stable\"\\Data""#);
     }
 
