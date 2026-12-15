@@ -73,11 +73,7 @@ impl AppConfig {
 
             for (right_name, right_port) in ports.iter().skip(index + 1) {
                 if *right_port == Some(left_port) {
-                    return Err(ConfigError::DuplicatePort(
-                        left_port,
-                        left_name,
-                        right_name,
-                    ));
+                    return Err(ConfigError::DuplicatePort(left_port, left_name, right_name));
                 }
             }
         }
