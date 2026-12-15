@@ -55,14 +55,18 @@ impl Page {
     fn subtitle(self) -> &'static str {
         match self {
             Self::Home => "Your Tor connection, proxy endpoints, and runtime health.",
-            Self::CustomTor => "Manage isolated Tor instances for separate applications and profiles.",
+            Self::CustomTor => {
+                "Manage isolated Tor instances for separate applications and profiles."
+            },
             Self::DeveloperTor => "A dedicated Tor runtime for development and onion hosting.",
             Self::Bridges => "Configure transports and bridge lines for restricted networks.",
             Self::OnionServices => "Publish local TCP services through v3 Onion Services.",
             Self::Privacy => "Control destination policies and application routing exceptions.",
             Self::Bundles => "Install and verify the Tor runtime used by TorProxy.",
             Self::Tunnel => "Route supported system TCP traffic through the Tor SOCKS gateway.",
-            Self::Settings => "Configure application behavior, Tor, proxy listeners, and appearance.",
+            Self::Settings => {
+                "Configure application behavior, Tor, proxy listeners, and appearance."
+            },
         }
     }
 }
@@ -94,7 +98,10 @@ impl TorProxyApp {
         };
 
         if ui
-            .add_sized([ui.available_width(), 34.0], egui::Button::selectable(selected, label))
+            .add_sized(
+                [ui.available_width(), 34.0],
+                egui::Button::selectable(selected, label),
+            )
             .clicked()
         {
             self.page = page;
@@ -315,9 +322,11 @@ impl TorProxyApp {
                 );
                 ui.label(RichText::new("No runtime events yet").strong());
                 ui.label(
-                    RichText::new("Tor and proxy events will appear here once the runtime is available.")
-                        .size(11.0)
-                        .color(ui.visuals().weak_text_color()),
+                    RichText::new(
+                        "Tor and proxy events will appear here once the runtime is available.",
+                    )
+                    .size(11.0)
+                    .color(ui.visuals().weak_text_color()),
                 );
                 ui.add_space(8.0);
             });
@@ -413,10 +422,7 @@ impl TorProxyApp {
             ui.add_space(8.0);
             for item in capabilities {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("○")
-                            .color(ui.visuals().weak_text_color()),
-                    );
+                    ui.label(RichText::new("○").color(ui.visuals().weak_text_color()));
                     ui.label(*item);
                 });
                 ui.add_space(5.0);
@@ -445,7 +451,11 @@ impl TorProxyApp {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.heading("Runtime defaults");
             ui.add_space(8.0);
-            setting_row(ui, "Primary Tor instances", &self.config.primary_tor_instances.to_string());
+            setting_row(
+                ui,
+                "Primary Tor instances",
+                &self.config.primary_tor_instances.to_string(),
+            );
             setting_row(
                 ui,
                 "Automatic system proxy management",
@@ -454,9 +464,17 @@ impl TorProxyApp {
             setting_row(
                 ui,
                 "HTTP proxy",
-                if self.config.http_proxy_enabled { "Enabled by default" } else { "Disabled by default" },
+                if self.config.http_proxy_enabled {
+                    "Enabled by default"
+                } else {
+                    "Disabled by default"
+                },
             );
-            setting_row(ui, "Default listener bind", &self.snapshot.endpoints.bind_address);
+            setting_row(
+                ui,
+                "Default listener bind",
+                &self.snapshot.endpoints.bind_address,
+            );
         });
 
         ui.add_space(12.0);
@@ -528,8 +546,16 @@ fn traffic_card(ui: &mut egui::Ui, snapshot: &AppSnapshot) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.heading("Traffic overview");
         ui.add_space(9.0);
-        setting_row(ui, "Uploaded", &format_bytes(snapshot.traffic.uploaded_bytes));
-        setting_row(ui, "Downloaded", &format_bytes(snapshot.traffic.downloaded_bytes));
+        setting_row(
+            ui,
+            "Uploaded",
+            &format_bytes(snapshot.traffic.uploaded_bytes),
+        );
+        setting_row(
+            ui,
+            "Downloaded",
+            &format_bytes(snapshot.traffic.downloaded_bytes),
+        );
         setting_row(
             ui,
             "Active sessions",
@@ -546,10 +572,7 @@ fn traffic_card(ui: &mut egui::Ui, snapshot: &AppSnapshot) {
 
 fn readiness_row(ui: &mut egui::Ui, title: &str) {
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("○")
-                .color(ui.visuals().weak_text_color()),
-        );
+        ui.label(RichText::new("○").color(ui.visuals().weak_text_color()));
         ui.label(title);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.label(
