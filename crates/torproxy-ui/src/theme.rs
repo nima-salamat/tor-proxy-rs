@@ -17,12 +17,17 @@ pub fn apply(ctx: &egui::Context, mode: ThemeMode) {
             visuals.hyperlink_color = Color32::from_rgb(45, 98, 184);
         }
         ThemeMode::Dark | ThemeMode::System => {
-            visuals.panel_fill = Color32::from_rgb(15, 19, 27);
-            visuals.window_fill = Color32::from_rgb(22, 28, 39);
-            visuals.extreme_bg_color = Color32::from_rgb(10, 13, 19);
-            visuals.faint_bg_color = Color32::from_rgb(27, 34, 47);
-            visuals.selection.bg_fill = Color32::from_rgb(43, 62, 91);
-            visuals.hyperlink_color = Color32::from_rgb(133, 178, 255);
+            visuals.panel_fill = Color32::from_rgb(25, 26, 28);
+            visuals.window_fill = Color32::from_rgb(32, 33, 35);
+            visuals.extreme_bg_color = Color32::from_rgb(19, 20, 22);
+            visuals.faint_bg_color = Color32::from_rgb(39, 41, 44);
+            visuals.selection.bg_fill = Color32::from_rgb(69, 82, 158);
+            visuals.hyperlink_color = Color32::from_rgb(148, 157, 255);
+            visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(36, 38, 41);
+            visuals.widgets.noninteractive.bg_stroke.color = Color32::from_rgb(50, 52, 56);
+            visuals.widgets.inactive.bg_fill = Color32::from_rgb(43, 45, 49);
+            visuals.widgets.hovered.bg_fill = Color32::from_rgb(58, 61, 68);
+            visuals.widgets.active.bg_fill = Color32::from_rgb(67, 78, 145);
         }
     }
 
