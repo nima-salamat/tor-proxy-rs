@@ -57,7 +57,7 @@ impl Page {
             Self::Home => "Your Tor connection, proxy endpoints, and runtime health.",
             Self::CustomTor => {
                 "Manage isolated Tor instances for separate applications and profiles."
-            },
+            }
             Self::DeveloperTor => "A dedicated Tor runtime for development and onion hosting.",
             Self::Bridges => "Configure transports and bridge lines for restricted networks.",
             Self::OnionServices => "Publish local TCP services through v3 Onion Services.",
@@ -66,7 +66,7 @@ impl Page {
             Self::Tunnel => "Route supported system TCP traffic through the Tor SOCKS gateway.",
             Self::Settings => {
                 "Configure application behavior, Tor, proxy listeners, and appearance."
-            },
+            }
         }
     }
 }
