@@ -482,7 +482,7 @@ impl eframe::App for TorProxyApp {
             .exact_size(226.0)
             .show(root_ui, |ui| self.render_navigation(ui));
 
-        egui::CentralPanel::default().show_inside(root_ui, |ui| {
+        egui::CentralPanel::default().show(root_ui, |ui| {
             ui.set_min_width(560.0);
             ui.add_space(12.0);
             self.render_header(ui);
