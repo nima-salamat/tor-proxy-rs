@@ -11,10 +11,16 @@ pub enum ConnectionState {
     #[default]
     Stopped,
     Starting,
-    Bootstrapping { progress_percent: Option<u8> },
-    Ready { tor_verified: bool },
+    Bootstrapping {
+        progress_percent: Option<u8>,
+    },
+    Ready {
+        tor_verified: bool,
+    },
     Stopping,
-    Failed { message: String },
+    Failed {
+        message: String,
+    },
 }
 
 impl ConnectionState {
@@ -28,7 +34,9 @@ impl ConnectionState {
             Self::Starting => "Starting",
             Self::Bootstrapping { .. } => "Connecting",
             Self::Ready { tor_verified: true } => "Tor verified",
-            Self::Ready { tor_verified: false } => "Connected - unverified",
+            Self::Ready {
+                tor_verified: false,
+            } => "Connected - unverified",
             Self::Stopping => "Stopping",
             Self::Failed { .. } => "Failed",
         }
@@ -116,7 +124,12 @@ mod tests {
     #[test]
     fn ready_requires_an_explicit_verification_value() {
         assert!(ConnectionState::Ready { tor_verified: true }.is_ready());
-        assert!(ConnectionState::Ready { tor_verified: false }.is_ready());
+        assert!(
+            ConnectionState::Ready {
+                tor_verified: false
+            }
+            .is_ready()
+        );
         assert!(!ConnectionState::Stopped.is_ready());
     }
 
@@ -127,7 +140,10 @@ mod tests {
             "Tor verified"
         );
         assert_eq!(
-            ConnectionState::Ready { tor_verified: false }.label(),
+            ConnectionState::Ready {
+                tor_verified: false
+            }
+            .label(),
             "Connected - unverified"
         );
     }
