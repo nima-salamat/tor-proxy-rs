@@ -99,7 +99,11 @@ impl TorProxyApp {
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.separator();
-            ui.label(RichText::new("Version 0.1.0 · early development").small().weak());
+            ui.label(
+                RichText::new("Version 0.1.0 · early development")
+                    .small()
+                    .weak(),
+            );
             ui.label(RichText::new("English-only interface").small().weak());
         });
     }
@@ -109,8 +113,7 @@ impl TorProxyApp {
             ui.vertical(|ui| {
                 ui.heading(self.page.title());
                 ui.label(
-                    RichText::new(self.page.description())
-                        .color(ui.visuals().weak_text_color()),
+                    RichText::new(self.page.description()).color(ui.visuals().weak_text_color()),
                 );
             });
 
@@ -195,7 +198,9 @@ impl TorProxyApp {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.heading("Implementation status");
             ui.label("The UI is intentionally not connected to a simulated backend.");
-            ui.label("System integration will be enabled only after its runtime and safety tests exist.");
+            ui.label(
+                "System integration will be enabled only after its runtime and safety tests exist.",
+            );
         });
 
         ui.add_space(12.0);
