@@ -1,0 +1,86 @@
+# Feature-by-feature migration plan
+
+This checklist is based on the current upstream repository and its architecture, Tor services, Onion Hosting, configuration, and security guides.
+
+A feature is complete only when behavior, failure handling, persistence, and automated tests have been ported. A matching button or page alone does not count.
+
+## Foundation
+
+- [x] Rust workspace and crate boundaries
+- [x] Domain status/configuration contracts
+- [x] Native egui executable shell
+- [x] English-only interface decision
+- [ ] Persistent configuration store and schema migration
+- [ ] Typed command/event bus and application supervisor
+- [ ] Automated UI screenshot/layout tests
+
+## Main Tor connection
+
+- [ ] Tor bundle discovery and executable selection
+- [ ] torrc generation and Tor configuration verification
+- [ ] Owned process spawning, identity records and data-directory locking
+- [ ] SAFECOOKIE/Cookie ControlPort authentication
+- [ ] Startup deadlines and cancellation-safe shutdown
+- [ ] Bootstrap event handling and bounded log collection
+- [ ] Evidence-based READY calculation
+- [ ] Multi-target SOCKS health checks
+- [ ] Primary worker pool (1-4 instances)
+- [ ] Worker quality metrics, balancing and failover
+- [ ] NEWNYM fan-out and per-worker rate-limit reporting
+- [ ] Reconciliation of stale/orphaned processes
+
+## Local proxy and routing
+
+- [ ] Stable SOCKS5 gateway
+- [ ] SOCKS5 authentication for opted-in LAN clients
+- [ ] HTTP proxy absolute-form support
+- [ ] HTTPS CONNECT and raw TCP relay
+- [ ] Bounded client concurrency and relay cancellation
+- [ ] Shared blocked-host/direct-exclusion policy
+- [ ] IDNA and hostname wildcard semantics
+- [ ] Remote DNS through SOCKS5H
+- [ ] Explicit route behavior with no silent direct fallback
+- [ ] Traffic accounting and SQLite history
+- [ ] IP verification through the configured proxy path
+
+## Bridges and isolated Tor services
+
+- [ ] Bridge parser and normalization
+- [ ] obfs4, Snowflake, WebTunnel and meek_lite profiles
+- [ ] Built-in bridge retrieval and QR import
+- [ ] Bridge preflight and safe pruning
+- [ ] Deterministic bridge distribution across primary workers
+- [ ] Custom Tor profile CRUD and lifecycle
+- [ ] Per-profile ports, data directories, logs and network policy
+- [ ] Developer Tor independent runtime
+- [ ] v3 Onion Service creation and deletion
+- [ ] Multi-port loopback-only mappings
+- [ ] Persistent/ephemeral service lifetime
+- [ ] Private client authorization and secret storage
+- [ ] Onion traffic diagnostics
+
+## Platform and optional system tunnel
+
+- [ ] Windows system proxy snapshot/apply/restore semantics
+- [ ] GNOME proxy adapter
+- [ ] Tray behavior and single-instance handling
+- [ ] Global hotkeys with platform-specific backends
+- [ ] Browser discovery, isolated profiles and safe launch arguments
+- [ ] sing-box release pinning and SHA-256 verification
+- [ ] Safe archive extraction and installation manifests
+- [ ] Privileged helper protocol and path validation
+- [ ] Windows TUN lifecycle and orphan reconciliation
+- [ ] Linux TUN lifecycle and orphan reconciliation
+- [ ] TCP-only routing, DNS FakeIP/reverse mapping and UDP rejection
+- [ ] Tunnel traffic test and diagnostics
+
+## Bundles, settings and release
+
+- [ ] Tor release discovery and bundle inventory
+- [ ] Optional OpenPGP verification and pinned key handling
+- [ ] Bundle import trust labels
+- [ ] Per-user paths and restrictive secret permissions
+- [ ] Atomic settings migration from the Python app
+- [ ] Application updater
+- [ ] Windows and Linux release packaging
+- [ ] Full regression suite against the existing TorProxy behavior
