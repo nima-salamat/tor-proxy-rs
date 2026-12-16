@@ -2,7 +2,7 @@
 
 A native Rust rewrite of TorProxy using egui, Tokio, and the Tor Expert Bundle.
 
-**Status: post-0.1.0 development.** The native desktop app can start and stop one to four independently supervised Tor workers, expose a loopback SOCKS5 gateway and HTTP/1.x forward proxy, verify Tor egress, persist the supported settings in the original Python application's config.json, and manage custom Tor bridges. The original Python/PySide6 application remains the behavioral reference; the Rust rewrite still does not claim full feature parity.
+**Status: 0.2.0 development milestone.** The native desktop app can start and stop one to four independently supervised Tor workers, expose a loopback SOCKS5 gateway and HTTP/1.x forward proxy, verify Tor egress, share supported settings with the original Python application's `config.json`, and manage custom and built-in Tor bridges. This milestone adds real bridge storage, editing, validation, and Tor launch integration. It is not yet a full feature-parity replacement for Python TorProxy.
 
 ## Project decisions
 
@@ -17,16 +17,16 @@ A native Rust rewrite of TorProxy using egui, Tokio, and the Tor Expert Bundle.
 
 ## Workspace
 
-- **torproxy-core** — domain models, state contracts, Python-compatible user paths and lossless config.json storage, and bridge record parsing.
-- **torproxy-tor** — isolated Tor process ownership, SAFECOOKIE ControlPort authentication, lifecycle and multi-worker pool.
+- **torproxy-core** — domain models, state contracts, Python-compatible user paths and lossless `config.json` storage, and bridge record parsing.
+- **torproxy-tor** — isolated Tor process ownership, SAFECOOKIE ControlPort authentication, custom pluggable transports, and verified built-in bridge resolution.
 - **torproxy-proxy** — loopback SOCKS5 gateway and HTTP/1.x forward/CONNECT proxy.
 - **torproxy-runtime** — single-owner Tokio actor, proxy supervision, cancellation, egress verification and metrics.
-- **torproxy-ui** — egui application interface, shared settings, and custom bridge manager connected to the primary Tor runtime.
+- **torproxy-ui** — egui application interface, shared settings, and custom/built-in bridge manager connected to the primary Tor runtime.
 - **torproxy-desktop** — native executable and composition root.
 
 ## Main Tor runtime
 
-Install a compatible Tor Expert Bundle and either add the Tor binary to `PATH` or set `TORPROXY_TOR_EXECUTABLE` to its full path. The application uses a separate per-user DataDirectory for each worker.
+Install a compatible Tor Expert Bundle and either add the Tor binary to `PATH`, set `TORPROXY_TOR_EXECUTABLE`, or save its path in the shared Python configuration. The app also searches the existing per-user TorProxy `bundles` directory for a managed installation. Each worker uses a separate Tor `DataDirectory`.
 
 Default local endpoints:
 
@@ -43,30 +43,42 @@ The UI supports one to four primary Tor workers, graceful Disconnect, NEWNYM fan
 
 ## Python data compatibility
 
-The Rust app reuses the same per-user paths as the Python edition:
+The Rust app reuses the same per-user configuration and writable data roots as the Python edition:
 
-| Platform | Settings | Tor data |
+| Platform | Settings file | Tor data root |
 |---|---|---|
-| Windows | %APPDATA%\\TorProxy\\config.json | %LOCALAPPDATA%\\TorProxy\\tor |
-| Linux | $XDG_CONFIG_HOME/torproxy/config.json (default: ~/.config/torproxy/config.json) | $XDG_DATA_HOME/torproxy/tor (default: ~/.local/share/torproxy/tor) |
-| macOS | ~/Library/Application Support/TorProxy/Config/config.json | ~/Library/Application Support/TorProxy/tor |
+| Windows | `%APPDATA%\\TorProxy\\config.json` | `%LOCALAPPDATA%\\TorProxy` |
+| Linux | `$XDG_CONFIG_HOME/torproxy/config.json` (default: `~/.config/torproxy/config.json`) | `$XDG_DATA_HOME/torproxy` (default: `~/.local/share/torproxy`) |
+| macOS | `~/Library/Application Support/TorProxy/Config/config.json` | `~/Library/Application Support/TorProxy` |
 
-The first Tor worker uses the same data directory as Python (tor); additional workers use tor-workers/instance-N. Configuration saves update the keys known to the Rust app while retaining unrelated Python settings. Bridge settings use the existing bridge_mode, bridge_transport, bridges, bridge_profiles, webtunnel_sni_imitation, and webtunnel_use_default_tls keys.
+The first Tor worker uses the same `tor` data directory as Python; additional workers use `tor-workers/instance-N`. The app reads and writes the shared `tor_path`, `bridge`, `bridge_mode`, `builtin_bridge`, `bridge_transport`, `bridges`, `bridge_profiles`, `webtunnel_sni_imitation`, and `webtunnel_use_default_tls` settings. Writes are atomic, and Python-only settings that Rust does not understand are retained rather than deleted. Supported bridge keys are normalized using the same record grammar as the Python bridge editor. Invalid legacy records are preserved for repair rather than silently discarded.
 
-## Custom bridges
+## Bridge management
 
-The Bridges page supports Direct and Custom modes, per-transport profiles (standard, obfs4, Snowflake, WebTunnel, meek_lite, and mixed), multiline paste, validation, deduplication, editing, and removal. Validated custom records are saved to the shared config.json and passed into every managed Tor worker at the next connection.
+The Bridges page provides:
 
-For pluggable transports, the selected Tor installation must include pluggable_transports/lyrebird (lyrebird.exe on Windows). The generated torrc contains UseBridges, ClientTransportPlugin, and Bridge directives. WebTunnel uses the same optional utls=none compatibility setting and SNI imitation option as the Python app. If Lyrebird is missing, startup fails closed rather than ignoring the selected bridge type. Python-managed built-in bridge presets are preserved in config.json but are not yet launched by the Rust runtime.
+- **Direct**, **Custom**, **Built-in Snowflake**, and **Built-in Meek** connection modes.
+- Separate manual profiles for standard, obfs4, Snowflake, WebTunnel, meek_lite, and mixed records.
+- Multi-line paste, record splitting, IPv4/IPv6 validation, fingerprint and option validation, de-duplication, edit, and remove.
+- Persistent edits in the shared Python `config.json`. The selected profile's active list is mirrored to `bridges`, matching the Python configuration model.
+- WebTunnel compatibility controls for `utls=none` and SNI imitation.
+
+Custom pluggable transports use the selected Tor installation's `pluggable_transports/lyrebird` executable (`lyrebird.exe` on Windows). The generated `torrc` contains `UseBridges`, `ClientTransportPlugin`, and `Bridge` directives. WebTunnel also receives the Python-compatible Go TLS compatibility environment setting. Missing transport executables cause startup to fail closed; the selected bridge type is never silently ignored. Changes are persisted immediately and take effect on the next Tor start; already-running Tor processes are not mutated in place.
+
+### Built-in Snowflake and Meek
+
+Built-in presets are loaded from the managed Tor Expert Bundle's `tor/pluggable_transports/pt_config.json`, with transport declarations falling back to `data/torrc-defaults`. The resolver checks the Python-generated `.torproxy-verified.json` provenance marker and the recorded SHA-256 of the bundle archive, selects the Python-compatible Snowflake/Meek aliases, validates the exact transport declaration, and compares the installed Lyrebird binary with the corresponding bytes in the verified archive. The exact protocol list and arguments declared by the bundle are passed to Tor.
+
+Built-in presets require a TorProxy-managed x86_64 Expert Bundle with its marker and original archive present. A `local_unverified` import may be used for ordinary Tor after the user has accepted it, but it is not accepted as a source of built-in presets. For an OpenPGP-marked bundle, the Rust app checks the marker and signature sidecar's presence and the archive digest; it does not independently execute GPG or perform bundle acquisition.
 
 ## Current limitations
 
-- Tor Expert Bundle discovery/download, signature verification, and installation are not yet integrated; a Tor executable must already be installed.
+- Native Tor Expert Bundle discovery, download, installation, and OpenPGP verification are not implemented. Install/verify a bundle using the Python application or another trusted process first; Rust consumes the resulting shared files and verification marker.
 - System proxy snapshot/apply/restore is not implemented. The application does not modify Windows or GNOME proxy settings.
-- Built-in bridge bundle verification/preset launching, bridge health and bridge distribution, sing-box TUN, system proxy snapshot/apply/restore, custom Tor profiles, Developer Tor, Onion Services, routing rules, browser profiles, tray integration, and updater are not implemented yet.
-- Shared persistence currently covers the Rust-supported settings and bridge fields only. Other Python-only keys are retained but are not yet exposed in the Rust UI.
+- Bridge health probing, automatic bridge pruning/distribution, sing-box TUN, custom Tor profiles, Developer Tor, Onion Services, routing rules, browser profiles, tray integration, and updater are not implemented yet.
+- Python-only settings are retained in the shared JSON file but are not all exposed in the Rust UI.
 - Egress verification currently samples the managed gateway; independent per-worker exit verification and ongoing health-based worker quarantine are pending.
-- This milestone is a functional core slice, not a replacement for every feature of the original TorProxy.
+- CI tests exercise parser/config migration, bundle fixture validation, transport declaration generation, and runtime plumbing. They do not replace testing against a real Tor bundle and live bridges on a desktop network.
 
 ## Build and validation
 
