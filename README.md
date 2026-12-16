@@ -1,36 +1,63 @@
 # TorProxy RS
 
-A native Rust rewrite of TorProxy, using egui for the desktop interface.
+A native Rust rewrite of TorProxy using egui, Tokio, and the Tor Expert Bundle.
 
-**Status: UI foundation.** The native desktop shell now has a navigable dashboard, feature-page layouts, a dark/light visual palette, and explicit runtime-readiness states. It is not a feature-complete replacement yet. The original Python/PySide6 application remains the behavioral reference and must stay usable until each replacement subsystem has passed its acceptance tests.
+**Status: 0.1.0 development milestone.** The main Tor path is implemented: the desktop UI can start and stop one to four independently supervised Tor workers, expose a loopback SOCKS5 gateway and HTTP/1.x forward proxy, and verify Tor egress before displaying the verified state. The original Python/PySide6 application remains the behavioral reference; this milestone does not claim feature parity.
 
 ## Project decisions
 
-- **English-only UI.** The application, settings, logs, errors, and documentation are written in English. Persian localization and RTL support are explicitly out of scope.
+- **English-only UI.** The application, settings, logs, errors, and documentation are written in English. Persian localization and RTL support are out of scope.
 - Native Rust application for Windows and Linux.
 - egui/eframe desktop interface.
-- Preserve the existing TorProxy feature set and configuration data.
-- Keep Tor and sing-box as independently maintained engines; Rust owns their lifecycle, configuration, verification, and integration.
-- Fail closed on uncertain process ownership, proxy restoration, and tunnel cleanup.
-- No Python or PySide6 dependency in the final application.
+- Tor remains the managed routing engine; sing-box remains the planned optional TUN engine.
+- Rust owns Tor process lifecycle, configuration, ControlPort authentication, proxy relays, runtime verification, and UI projection.
+- Fail closed on Tor worker loss. There is no direct-network retry path in the SOCKS gateway or HTTP proxy.
+- System proxy settings are not changed by this milestone.
+- No Python or PySide6 dependency in the Rust application.
 
 ## Workspace
 
 - **torproxy-core** — domain models, state contracts, and configuration validation.
-- **torproxy-ui** — egui presentation shell.
-- **torproxy-desktop** — native executable and application composition root.
+- **torproxy-tor** — isolated Tor process ownership, SAFECOOKIE ControlPort authentication, lifecycle and multi-worker pool.
+- **torproxy-proxy** — loopback SOCKS5 gateway and HTTP/1.x forward/CONNECT proxy.
+- **torproxy-runtime** — single-owner Tokio actor, proxy supervision, cancellation, egress verification and metrics.
+- **torproxy-ui** — egui application interface connected to the primary Tor runtime.
+- **torproxy-desktop** — native executable and composition root.
 
-## Current implementation boundary
+## Main Tor runtime
 
-The current UI is a shell only. It does not start Tor, create a proxy, modify operating-system proxy settings, install a tunnel, or publish Onion Services. Those controls remain disabled until their Rust runtime implementations and safety tests are complete. No fake connection state is presented as a real Tor connection.
+Install a compatible Tor Expert Bundle and either add the Tor binary to `PATH` or set `TORPROXY_TOR_EXECUTABLE` to its full path. The application uses a separate per-user DataDirectory for each worker.
 
-## Build
+Default local endpoints:
+
+| Endpoint | Address |
+|---|---|
+| SOCKS5 gateway | `127.0.0.1:9155` |
+| HTTP forward proxy | `127.0.0.1:10818` |
+| Tor worker SOCKS | `127.0.0.1:19155` onwards |
+| Tor worker ControlPort | `127.0.0.1:54123` onwards |
+
+The ControlPort is authenticated using SAFECOOKIE. The dashboard does not report Tor as verified based only on process startup or a successful SOCKS handshake. An independent request to the Tor Project check endpoint is sent through the managed local SOCKS gateway; a positive `IsTor` response is required for the verified state.
+
+The UI supports one to four primary Tor workers, graceful Disconnect, NEWNYM fan-out, runtime logs and gateway traffic counters.
+
+## Current limitations
+
+- Tor Expert Bundle discovery/download, signature verification, and installation are not yet integrated; a Tor executable must already be installed.
+- System proxy snapshot/apply/restore is not implemented. The application does not modify Windows or GNOME proxy settings.
+- sing-box TUN, bridges and pluggable transports, custom Tor profiles, Developer Tor, Onion Services, routing rules, browser profiles, tray integration, updater, and persistent settings are not implemented yet.
+- Egress verification currently samples the managed gateway; independent per-worker exit verification and ongoing health-based worker quarantine are pending.
+- This milestone is a functional core slice, not a replacement for every feature of the original TorProxy.
+
+## Build and validation
 
 Rust 1.95 or newer is required by the selected eframe 0.38.1 release.
 
 ```sh
 cargo fmt --all -- --check
-cargo test --workspace
+cargo test --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
+cargo check --workspace --all-targets
 cargo run -p torproxy-desktop
 ```
 

@@ -25,11 +25,11 @@ A feature is complete only when behavior, failure handling, persistence, and aut
 - [x] Cancellation-safe primary Tor startup and disconnect actor
 - [ ] Full process identity reconciliation and external process ownership checks
 - [ ] ControlPort event subscriptions and privacy-safe event aggregation
-- [ ] Evidence-based READY calculation including independent Tor egress verification
+- [x] READY is withheld until the Tor Project check returns IsTor=true through the managed SOCKS gateway
 - [ ] Multi-target SOCKS health checks
-- [ ] Primary worker pool (1-4 instances)
+- [x] Primary worker pool (1-4 instances) with transactional startup and rollback
 - [ ] Worker quality metrics, balancing and failover
-- [ ] NEWNYM fan-out and per-worker rate-limit reporting
+- [x] NEWNYM fan-out across owned primary workers
 - [ ] Reconciliation of stale/orphaned processes
 
 ## Local proxy and routing

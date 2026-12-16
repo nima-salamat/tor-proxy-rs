@@ -1,5 +1,15 @@
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
 use eframe::egui::{self, Align, Color32, Layout, RichText, Vec2};
-use torproxy_core::{AppConfig, AppSnapshot, ConnectionState, LogLevel, ThemeMode};
+use tokio::runtime::Runtime;
+use torproxy_core::{
+    AppConfig, AppSnapshot, ConnectionState, LogEntry, LogLevel, ProxyEndpoints, ThemeMode,
+};
+use torproxy_runtime::{RuntimeSnapshot, RuntimeState, TorRuntimeHandle, spawn_tor_runtime};
+use torproxy_tor::{TorLaunchConfig, TorLogStream};
 
 use crate::theme;
 
@@ -77,6 +87,16 @@ pub struct TorProxyApp {
     config: AppConfig,
     snapshot: AppSnapshot,
     page: Page,
+    async_runtime: Runtime,
+    runtime_handle: TorRuntimeHandle,
+    runtime_snapshot: RuntimeSnapshot,
+    action_sender: Sender<Result<(), String>>,
+    action_receiver: Receiver<Result<(), String>>,
+    action_pending: bool,
+    action_label: String,
+    action_error: Option<String>,
+    tor_executable: Option<PathBuf>,
+    tor_executable_error: Option<String>,
 }
 
 impl TorProxyApp {
@@ -84,10 +104,227 @@ impl TorProxyApp {
         let config = AppConfig::default();
         theme::apply(&cc.egui_ctx, config.theme);
 
+        let async_runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("torproxy-runtime")
+            .build()
+            .expect("Tokio runtime must initialize before the desktop interface");
+        let runtime_handle = {
+            let _runtime_guard = async_runtime.enter();
+            spawn_tor_runtime()
+        };
+        let (action_sender, action_receiver) = mpsc::channel();
+        let tor_executable_result = detect_tor_executable();
+
         Self {
             config,
             snapshot: AppSnapshot::default(),
             page: Page::Home,
+            async_runtime,
+            runtime_handle,
+            runtime_snapshot: RuntimeSnapshot::default(),
+            action_sender,
+            action_receiver,
+            action_pending: false,
+            action_label: String::new(),
+            action_error: None,
+            tor_executable: tor_executable_result.as_ref().ok().cloned(),
+            tor_executable_error: tor_executable_result.err(),
+        }
+    }
+
+    fn spawn_action(
+        &mut self,
+        label: &str,
+        action: impl Future<Output = Result<(), String>> + Send + 'static,
+    ) {
+        self.action_pending = true;
+        self.action_label = label.to_owned();
+        self.action_error = None;
+        let sender = self.action_sender.clone();
+        self.async_runtime.spawn(async move {
+            let _ = sender.send(action.await);
+        });
+    }
+
+    fn start_connection(&mut self) {
+        let Some(executable) = self.tor_executable.clone() else {
+            self.action_error = Some(
+                self.tor_executable_error
+                    .clone()
+                    .unwrap_or_else(|| "Tor executable was not found.".to_owned()),
+            );
+            return;
+        };
+
+        let Some(data_root) = application_data_directory() else {
+            self.action_error = Some(
+                "Could not determine a per-user application data directory.".to_owned(),
+            );
+            return;
+        };
+
+        let worker_count = self.config.primary_tor_instances.clamp(1, 4);
+        let mut configs = Vec::with_capacity(worker_count as usize);
+        for index in 0..worker_count {
+            let worker_index = u16::from(index);
+            let Some(socks_port) = 19_155_u16.checked_add(worker_index * 3) else {
+                self.action_error = Some("Tor worker SOCKS port allocation overflowed.".to_owned());
+                return;
+            };
+            let Some(control_port) = socks_port.checked_add(1) else {
+                self.action_error = Some("Tor worker ControlPort allocation overflowed.".to_owned());
+                return;
+            };
+            let data_directory = data_root
+                .join("TorProxy")
+                .join("tor")
+                .join("primary")
+                .join(format!("worker-{}", index + 1));
+            configs.push(TorLaunchConfig::new(
+                executable.clone(),
+                data_directory,
+                socks_port,
+                control_port,
+            ));
+        }
+
+        let handle = self.runtime_handle.clone();
+        self.spawn_action("Starting Tor workers", async move {
+            handle
+                .connect_workers(configs)
+                .await
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    fn disconnect(&mut self) {
+        let handle = self.runtime_handle.clone();
+        self.spawn_action("Stopping Tor workers", async move {
+            handle
+                .disconnect()
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    fn request_new_identity(&mut self) {
+        let handle = self.runtime_handle.clone();
+        self.spawn_action("Requesting a new identity", async move {
+            handle
+                .new_identity()
+                .await
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    fn retry_egress_verification(&mut self) {
+        let handle = self.runtime_handle.clone();
+        self.spawn_action("Verifying Tor egress", async move {
+            handle
+                .verify_egress()
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        });
+    }
+
+    fn sync_runtime_snapshot(&mut self) {
+        while let Ok(result) = self.action_receiver.try_recv() {
+            self.action_pending = false;
+            self.action_label.clear();
+            self.action_error = result.err();
+        }
+
+        self.runtime_snapshot = self.runtime_handle.snapshot();
+        self.snapshot.connection = match &self.runtime_snapshot.state {
+            RuntimeState::Stopped => ConnectionState::Stopped,
+            RuntimeState::Starting => ConnectionState::Starting,
+            RuntimeState::Stopping => ConnectionState::Stopping,
+            RuntimeState::BootstrappedUnverified { .. } => {
+                ConnectionState::Ready { tor_verified: false }
+            }
+            RuntimeState::Ready { .. } => ConnectionState::Ready { tor_verified: true },
+            RuntimeState::Failed { reason } => ConnectionState::Failed {
+                message: reason.clone(),
+            },
+        };
+
+        let mut endpoints = ProxyEndpoints::default();
+        match &self.runtime_snapshot.state {
+            RuntimeState::BootstrappedUnverified {
+                socks_address,
+                control_address,
+                gateway_address: _,
+                http_address,
+                ..
+            }
+            | RuntimeState::Ready {
+                socks_address,
+                control_address,
+                gateway_address: _,
+                http_address,
+                ..
+            } => {
+                endpoints.socks_port = socket_port(socks_address);
+                endpoints.http_port = socket_port(http_address);
+                endpoints.control_port = socket_port(control_address);
+            }
+            _ => {}
+        }
+        endpoints.socks_port = match &self.runtime_snapshot.state {
+            RuntimeState::BootstrappedUnverified { gateway_address, .. }
+            | RuntimeState::Ready { gateway_address, .. } => socket_port(gateway_address),
+            _ => endpoints.socks_port,
+        };
+        self.snapshot.endpoints = endpoints;
+
+        if let Some(metrics) = self.runtime_snapshot.gateway_metrics {
+            self.snapshot.traffic.uploaded_bytes = metrics.uploaded_bytes;
+            self.snapshot.traffic.downloaded_bytes = metrics.downloaded_bytes;
+            self.snapshot.traffic.active_proxy_connections =
+                metrics.active_connections.min(u32::MAX as usize) as u32;
+        } else if !self.snapshot.connection.is_ready() {
+            self.snapshot.traffic = Default::default();
+        }
+
+        self.snapshot.recent_logs = self
+            .runtime_snapshot
+            .recent_logs
+            .iter()
+            .map(|entry| {
+                let seconds = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or_default();
+                LogEntry {
+                    timestamp: format!("{seconds}s"),
+                    level: match entry.stream {
+                        TorLogStream::Stdout => LogLevel::Info,
+                        TorLogStream::Stderr => LogLevel::Warn,
+                    },
+                    component: "Tor worker".to_owned(),
+                    message: entry.line.clone(),
+                }
+            })
+            .collect();
+    }
+
+    fn connection_description(&self) -> String {
+        match &self.runtime_snapshot.state {
+            RuntimeState::Stopped => self.tor_executable_error.clone().unwrap_or_else(|| {
+                "Tor is stopped. Connect starts the configured worker pool.".to_owned()
+            }),
+            RuntimeState::Starting => "Starting the owned Tor worker pool and checking ControlPort readiness.".to_owned(),
+            RuntimeState::Stopping => "Closing dependent proxy listeners before Tor workers.".to_owned(),
+            RuntimeState::BootstrappedUnverified { worker_count, .. } => format!(
+                "{worker_count} Tor worker(s) bootstrapped. Independent Tor egress verification is running."
+            ),
+            RuntimeState::Ready { worker_count, exit_ip, .. } => format!(
+                "{worker_count} Tor worker(s) are active. Verified exit address: {exit_ip}."
+            ),
+            RuntimeState::Failed { reason } => reason.clone(),
         }
     }
 
@@ -215,7 +452,7 @@ impl TorProxyApp {
         ui.add_space(7.0);
     }
 
-    fn render_home(&self, ui: &mut egui::Ui) {
+    fn render_home(&mut self, ui: &mut egui::Ui) {
         self.render_connection_card(ui);
         ui.add_space(10.0);
 
@@ -328,9 +565,30 @@ impl TorProxyApp {
         self.render_activity_card(ui);
     }
 
-    fn render_connection_card(&self, ui: &mut egui::Ui) {
+    fn render_connection_card(&mut self, ui: &mut egui::Ui) {
+        let can_connect = matches!(
+            &self.runtime_snapshot.state,
+            RuntimeState::Stopped | RuntimeState::Failed { .. }
+        ) && self.tor_executable.is_some()
+            && !self.action_pending;
+        let can_disconnect = matches!(
+            &self.runtime_snapshot.state,
+            RuntimeState::Starting
+                | RuntimeState::Stopping
+                | RuntimeState::BootstrappedUnverified { .. }
+                | RuntimeState::Ready { .. }
+        ) && !self.action_pending;
+        let is_connected = matches!(
+            &self.runtime_snapshot.state,
+            RuntimeState::BootstrappedUnverified { .. } | RuntimeState::Ready { .. }
+        );
+        let mut connect_clicked = false;
+        let mut disconnect_clicked = false;
+        let mut identity_clicked = false;
+        let mut verify_clicked = false;
+
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.set_min_height(94.0);
+            ui.set_min_height(112.0);
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.label(
@@ -346,32 +604,85 @@ impl TorProxyApp {
                                 .size(15.0)
                                 .color(connection_state_color(&self.snapshot.connection)),
                         );
-                        ui.heading(
-                            RichText::new(self.snapshot.connection.label()).size(21.0),
-                        );
+                        ui.heading(RichText::new(self.snapshot.connection.label()).size(21.0));
                     });
                     ui.label(
-                        RichText::new(
-                            "Tor process supervision is available; proxy routing and egress verification are still being built.",
-                        )
-                        .size(10.0)
-                        .color(ui.visuals().weak_text_color()),
+                        RichText::new(self.connection_description())
+                            .size(10.0)
+                            .color(ui.visuals().weak_text_color()),
                     );
+                    if let Some(error) = &self.action_error {
+                        ui.label(RichText::new(error).size(10.0).color(Color32::from_rgb(238, 106, 112)));
+                    }
+                    if self.action_pending {
+                        ui.label(
+                            RichText::new(&self.action_label)
+                                .size(10.0)
+                                .color(Color32::from_rgb(224, 169, 83)),
+                        );
+                    }
+                    if let Some(metrics) = self.runtime_snapshot.gateway_metrics {
+                        ui.label(
+                            RichText::new(format!(
+                                "Accepted: {}   Rejected: {}",
+                                metrics.accepted_connections, metrics.rejected_connections
+                            ))
+                            .size(9.0)
+                            .color(ui.visuals().weak_text_color()),
+                        );
+                    }
                 });
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.add_enabled(
-                        false,
-                        egui::Button::new(RichText::new("Connect").strong())
-                            .min_size(Vec2::new(96.0, 34.0)),
-                    );
-                    ui.add_enabled(
-                        false,
-                        egui::Button::new("Disconnect").min_size(Vec2::new(96.0, 34.0)),
-                    );
+                    identity_clicked = ui
+                        .add_enabled(
+                            is_connected && !self.action_pending,
+                            egui::Button::new("New identity").min_size(Vec2::new(104.0, 34.0)),
+                        )
+                        .clicked();
+                    verify_clicked = ui
+                        .add_enabled(
+                            is_connected && !self.action_pending,
+                            egui::Button::new("Verify exit").min_size(Vec2::new(96.0, 34.0)),
+                        )
+                        .clicked();
+                    disconnect_clicked = ui
+                        .add_enabled(
+                            can_disconnect,
+                            egui::Button::new("Disconnect").min_size(Vec2::new(96.0, 34.0)),
+                        )
+                        .clicked();
+                    connect_clicked = ui
+                        .add_enabled(
+                            can_connect,
+                            egui::Button::new(RichText::new("Connect").strong())
+                                .min_size(Vec2::new(96.0, 34.0)),
+                        )
+                        .clicked();
                 });
             });
         });
+
+        if connect_clicked {
+            self.start_connection();
+        } else if disconnect_clicked {
+            self.disconnect();
+        } else if identity_clicked {
+            self.request_new_identity();
+        } else if verify_clicked {
+            self.retry_egress_verification();
+        }
+
+        if self.tor_executable.is_none() {
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Install Tor Expert Bundle or set TORPROXY_TOR_EXECUTABLE to the Tor binary path.",
+                )
+                .size(10.0)
+                .color(ui.visuals().weak_text_color()),
+            );
+        }
     }
 
     fn render_activity_card(&self, ui: &mut egui::Ui) {
@@ -432,7 +743,7 @@ impl TorProxyApp {
         });
     }
 
-    fn render_page(&self, ui: &mut egui::Ui) {
+    fn render_page(&mut self, ui: &mut egui::Ui) {
         match self.page {
             Page::Home => self.render_home(ui),
             Page::Settings => self.render_settings(ui),
@@ -529,7 +840,7 @@ impl TorProxyApp {
         });
     }
 
-    fn render_settings(&self, ui: &mut egui::Ui) {
+    fn render_settings(&mut self, ui: &mut egui::Ui) {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.heading("Appearance");
             ui.add_space(8.0);
@@ -548,46 +859,72 @@ impl TorProxyApp {
 
         ui.add_space(12.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.heading("Runtime defaults");
+            ui.heading("Primary Tor runtime");
             ui.add_space(8.0);
-            setting_row(
-                ui,
-                "Primary Tor instances",
-                &self.config.primary_tor_instances.to_string(),
+            ui.horizontal(|ui| {
+                ui.label("Managed Tor workers");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut self.config.primary_tor_instances)
+                            .range(1..=4)
+                            .speed(0.1),
+                    );
+                });
+            });
+            ui.label(
+                RichText::new(
+                    "Each worker uses a separate DataDirectory, SOCKS listener and authenticated ControlPort.",
+                )
+                .size(10.0)
+                .color(ui.visuals().weak_text_color()),
             );
             setting_row(
                 ui,
-                "Automatic system proxy management",
-                yes_no(self.config.manage_system_proxy_automatically),
+                "SOCKS5 gateway",
+                &self.snapshot.endpoints.socks_port
+                    .map(|port| format!("127.0.0.1:{port}"))
+                    .unwrap_or_else(|| "127.0.0.1:9155 (stopped)".to_owned()),
             );
             setting_row(
                 ui,
-                "HTTP proxy",
-                if self.config.http_proxy_enabled {
-                    "Enabled by default"
-                } else {
-                    "Disabled by default"
-                },
+                "HTTP forward proxy",
+                &self.snapshot.endpoints.http_port
+                    .map(|port| format!("127.0.0.1:{port}"))
+                    .unwrap_or_else(|| "127.0.0.1:10818 (stopped)".to_owned()),
             );
             setting_row(
                 ui,
-                "Default listener bind",
-                &self.snapshot.endpoints.bind_address,
+                "Tor executable",
+                self.tor_executable
+                    .as_deref()
+                    .and_then(|path| path.to_str())
+                    .unwrap_or("Not found"),
             );
         });
 
         ui.add_space(12.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.heading("Implementation status");
+            ui.heading("Platform integration");
             ui.add_space(6.0);
-            ui.label("Settings are currently in-memory defaults only.");
-            ui.label("Persistent storage, schema migration, and platform-specific settings adapters are not implemented yet.");
+            setting_row(
+                ui,
+                "System proxy management",
+                "Not implemented — OS settings are unchanged",
+            );
+            setting_row(ui, "System TUN", "Not implemented");
+            setting_row(
+                ui,
+                "Persistent configuration",
+                "Not implemented — settings reset on restart",
+            );
         });
     }
-}
 
 impl eframe::App for TorProxyApp {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.sync_runtime_snapshot();
+        root_ui.ctx().request_repaint_after(Duration::from_millis(250));
+
         egui::Panel::left("primary_navigation")
             .resizable(false)
             .exact_size(190.0)
@@ -884,6 +1221,60 @@ fn format_bytes(bytes: u64) -> String {
         format!("{} {}", bytes, UNITS[unit])
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn socket_port(address: &str) -> Option<u16> {
+    address.rsplit(':').next()?.parse().ok()
+}
+
+fn detect_tor_executable() -> Result<PathBuf, String> {
+    if let Some(path) = std::env::var_os("TORPROXY_TOR_EXECUTABLE") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return path.canonicalize().map_err(|error| error.to_string());
+        }
+        return Err(format!(
+            "TORPROXY_TOR_EXECUTABLE does not reference a regular file: {}",
+            path.display()
+        ));
+    }
+
+    let name = if cfg!(windows) { "tor.exe" } else { "tor" };
+    let path_value = std::env::var_os("PATH").ok_or_else(|| {
+        "Tor was not found. Set TORPROXY_TOR_EXECUTABLE or add tor to PATH.".to_owned()
+    })?;
+    for directory in std::env::split_paths(&path_value) {
+        let candidate = directory.join(name);
+        if candidate.is_file() {
+            return candidate.canonicalize().map_err(|error| error.to_string());
+        }
+    }
+    Err("Tor was not found. Set TORPROXY_TOR_EXECUTABLE or add tor to PATH.".to_owned())
+}
+
+fn application_data_directory() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .map(|home| home.join(".local").join("share"))
+            })
+    }
+}
+
+impl Drop for TorProxyApp {
+    fn drop(&mut self) {
+        let _ = self.async_runtime.block_on(self.runtime_handle.shutdown());
     }
 }
 

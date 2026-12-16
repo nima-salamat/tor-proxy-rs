@@ -283,6 +283,7 @@ async fn serve_http_client(
         }
     };
 
+    let client_header_bytes = raw_header.len() as u64;
     let request = match parse_request(&raw_header) {
         Ok(request) => request,
         Err(error) => {
@@ -351,7 +352,24 @@ async fn serve_http_client(
         {
             return;
         }
-    } else if upstream.write_all(&request.forwarded_header).await.is_err() {
+
+        match copy_bidirectional(&mut client, &mut upstream).await {
+            Ok((uploaded, downloaded)) => {
+                metrics
+                    .uploaded_bytes
+                    .fetch_add(client_header_bytes + uploaded, Ordering::Relaxed);
+                metrics
+                    .downloaded_bytes
+                    .fetch_add(downloaded, Ordering::Relaxed);
+            }
+            Err(error) => {
+                debug!(peer = %peer, error = %error, "HTTP CONNECT tunnel ended with an I/O error");
+            }
+        }
+        return;
+    }
+
+    if let Err(error) = upstream.write_all(&request.forwarded_header).await {
         metrics.rejected_connections.fetch_add(1, Ordering::Relaxed);
         write_http_error(
             &mut client,
@@ -360,23 +378,53 @@ async fn serve_http_client(
             "Could not forward the HTTP request",
         )
         .await;
+        debug!(peer = %peer, error = %error, "Could not write the forwarded HTTP headers");
         return;
     }
 
-    let initial_upload_bytes = request.forwarded_header.len() as u64;
-    match copy_bidirectional(&mut client, &mut upstream).await {
-        Ok((uploaded, downloaded)) => {
+    let body_bytes = match request.body_framing {
+        RequestBodyFraming::None => Ok(0),
+        RequestBodyFraming::ContentLength(length) => {
+            copy_exact_body(&mut client, &mut upstream, length).await
+        }
+        RequestBodyFraming::Chunked => copy_chunked_body(&mut client, &mut upstream).await,
+    };
+    let body_bytes = match body_bytes {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            metrics.rejected_connections.fetch_add(1, Ordering::Relaxed);
+            debug!(peer = %peer, error = %error, "HTTP request body was incomplete or malformed");
+            return;
+        }
+    };
+
+    if let Err(error) = upstream.shutdown().await {
+        metrics.rejected_connections.fetch_add(1, Ordering::Relaxed);
+        debug!(peer = %peer, error = %error, "Could not finish the upstream HTTP request");
+        return;
+    }
+
+    match tokio::io::copy(&mut upstream, &mut client).await {
+        Ok(downloaded) => {
+            let _ = client.shutdown().await;
             metrics
                 .uploaded_bytes
-                .fetch_add(initial_upload_bytes + uploaded, Ordering::Relaxed);
+                .fetch_add(client_header_bytes + body_bytes, Ordering::Relaxed);
             metrics
                 .downloaded_bytes
                 .fetch_add(downloaded, Ordering::Relaxed);
         }
         Err(error) => {
-            debug!(peer = %peer, error = %error, "HTTP proxy relay ended with an I/O error");
+            debug!(peer = %peer, error = %error, "HTTP response relay ended with an I/O error");
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestBodyFraming {
+    None,
+    ContentLength(u64),
+    Chunked,
 }
 
 struct ParsedRequest {
@@ -384,6 +432,7 @@ struct ParsedRequest {
     destination_port: u16,
     is_connect: bool,
     forwarded_header: Vec<u8>,
+    body_framing: RequestBodyFraming,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -422,8 +471,8 @@ fn parse_request(raw: &[u8]) -> Result<ParsedRequest, String> {
     let is_connect = method.eq_ignore_ascii_case("CONNECT");
     let mut headers = Vec::new();
     let mut host_header = None::<String>;
-    let mut content_length = None::<String>;
-    let mut has_transfer_encoding = false;
+    let mut content_length = None::<u64>;
+    let mut transfer_encoding = None::<String>;
     let mut connection_tokens = HashSet::new();
 
     for line in lines {
@@ -451,15 +500,23 @@ fn parse_request(raw: &[u8]) -> Result<ParsedRequest, String> {
                 }
             }
             "content-length" => {
-                if content_length
-                    .as_ref()
-                    .is_some_and(|existing| existing != value)
-                {
-                    return Err("Conflicting Content-Length headers are not allowed".to_owned());
+                if content_length.is_some() {
+                    return Err("Duplicate Content-Length headers are not allowed".to_owned());
                 }
-                content_length = Some(value.to_owned());
+                if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return Err("Content-Length must be a non-negative integer".to_owned());
+                }
+                content_length = Some(
+                    value
+                        .parse::<u64>()
+                        .map_err(|_| "Content-Length exceeds the supported size".to_owned())?,
+                );
             }
-            "transfer-encoding" => has_transfer_encoding = true,
+            "transfer-encoding" => {
+                if transfer_encoding.replace(value.to_owned()).is_some() {
+                    return Err("Duplicate Transfer-Encoding headers are not allowed".to_owned());
+                }
+            }
             "connection" => {
                 connection_tokens.extend(
                     value
@@ -474,15 +531,17 @@ fn parse_request(raw: &[u8]) -> Result<ParsedRequest, String> {
         headers.push((name.to_owned(), value.to_owned()));
     }
 
-    if has_transfer_encoding && content_length.is_some() {
+    if transfer_encoding.is_some() && content_length.is_some() {
         return Err("Transfer-Encoding and Content-Length cannot be used together".to_owned());
     }
-    if content_length
-        .as_ref()
-        .is_some_and(|value| value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()))
-    {
-        return Err("Content-Length must be a non-negative integer".to_owned());
-    }
+    let body_framing = match transfer_encoding.as_deref() {
+        Some(value) if value.eq_ignore_ascii_case("chunked") => RequestBodyFraming::Chunked,
+        Some(_) => return Err("Only Transfer-Encoding: chunked is supported".to_owned()),
+        None => match content_length {
+            Some(length) if length > 0 => RequestBodyFraming::ContentLength(length),
+            _ => RequestBodyFraming::None,
+        },
+    };
 
     if is_connect {
         let url = Url::parse(&format!("https://{target}"))
@@ -500,11 +559,15 @@ fn parse_request(raw: &[u8]) -> Result<ParsedRequest, String> {
         let destination_port = url
             .port_or_known_default()
             .ok_or_else(|| "CONNECT target must specify a port".to_owned())?;
+        if body_framing != RequestBodyFraming::None {
+            return Err("CONNECT requests cannot include an HTTP message body".to_owned());
+        }
         return Ok(ParsedRequest {
             destination_host: destination_from_url(&url)?,
             destination_port,
             is_connect: true,
             forwarded_header: Vec::new(),
+            body_framing: RequestBodyFraming::None,
         });
     }
 
@@ -582,6 +645,7 @@ fn parse_request(raw: &[u8]) -> Result<ParsedRequest, String> {
         destination_port,
         is_connect: false,
         forwarded_header,
+        body_framing,
     })
 }
 
@@ -624,6 +688,109 @@ fn is_http_token(byte: u8) -> bool {
             byte,
             33 | 35 | 36 | 37 | 38 | 39 | 42 | 43 | 45 | 46 | 94 | 95 | 96 | 124 | 126
         )
+}
+
+async fn copy_exact_body(
+    client: &mut TcpStream,
+    upstream: &mut TcpStream,
+    length: u64,
+) -> Result<u64, std::io::Error> {
+    let mut remaining = length;
+    let mut buffer = [0_u8; 8 * 1024];
+    while remaining > 0 {
+        let chunk_len = remaining.min(buffer.len() as u64) as usize;
+        client.read_exact(&mut buffer[..chunk_len]).await?;
+        upstream.write_all(&buffer[..chunk_len]).await?;
+        remaining -= chunk_len as u64;
+    }
+    Ok(length)
+}
+
+async fn read_crlf_line(
+    client: &mut TcpStream,
+    maximum_bytes: usize,
+) -> Result<Vec<u8>, std::io::Error> {
+    let mut line = Vec::with_capacity(128);
+    loop {
+        let mut byte = [0_u8; 1];
+        client.read_exact(&mut byte).await?;
+        line.push(byte[0]);
+        if line.len() > maximum_bytes {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP chunk line exceeded the size limit",
+            ));
+        }
+        if line.ends_with(b"\r\n") {
+            return Ok(line);
+        }
+        if byte[0] == b'\n' {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP chunk line did not use CRLF framing",
+            ));
+        }
+    }
+}
+
+async fn copy_chunked_body(
+    client: &mut TcpStream,
+    upstream: &mut TcpStream,
+) -> Result<u64, std::io::Error> {
+    let mut forwarded_bytes = 0_u64;
+    loop {
+        let size_line = read_crlf_line(client, 8 * 1024).await?;
+        let size_text = &size_line[..size_line.len() - 2];
+        let size_token = size_text.split(|byte| *byte == b';').next().unwrap_or_default();
+        if size_token.is_empty() || !size_token.iter().all(u8::is_ascii_hexdigit) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP chunk size is invalid",
+            ));
+        }
+        let size_text = std::str::from_utf8(size_token).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, error)
+        })?;
+        let chunk_size = u64::from_str_radix(size_text, 16).map_err(|error| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, error)
+        })?;
+
+        upstream.write_all(&size_line).await?;
+        forwarded_bytes = forwarded_bytes.saturating_add(size_line.len() as u64);
+
+        if chunk_size == 0 {
+            let mut trailer_bytes = 0_usize;
+            loop {
+                let trailer = read_crlf_line(client, 8 * 1024).await?;
+                trailer_bytes = trailer_bytes.saturating_add(trailer.len());
+                if trailer_bytes > MAX_HEADER_BYTES {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "HTTP chunk trailers exceeded the size limit",
+                    ));
+                }
+                upstream.write_all(&trailer).await?;
+                forwarded_bytes = forwarded_bytes.saturating_add(trailer.len() as u64);
+                if trailer == b"\r\n" {
+                    return Ok(forwarded_bytes);
+                }
+            }
+        }
+
+        forwarded_bytes =
+            forwarded_bytes.saturating_add(copy_exact_body(client, upstream, chunk_size).await?);
+
+        let mut chunk_terminator = [0_u8; 2];
+        client.read_exact(&mut chunk_terminator).await?;
+        if chunk_terminator != *b"\r\n" {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "HTTP chunk data was not followed by CRLF",
+            ));
+        }
+        upstream.write_all(&chunk_terminator).await?;
+        forwarded_bytes += 2;
+    }
 }
 
 async fn read_header(client: &mut TcpStream) -> Result<Vec<u8>, std::io::Error> {
@@ -748,7 +915,7 @@ async fn write_http_error(client: &mut TcpStream, status: u16, title: &str, mess
 
 #[cfg(test)]
 mod tests {
-    use super::{HttpProxy, HttpProxyConfig, parse_request};
+    use super::{HttpProxy, HttpProxyConfig, RequestBodyFraming, parse_request};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -820,6 +987,28 @@ mod tests {
             .expect("SOCKS connect success");
 
         [target, port.to_vec()].concat()
+    }
+
+    #[test]
+    fn parses_content_length_request_body_framing() {
+        let request = b"POST http://example.com/upload HTTP/1.1\r\nContent-Length: 4\r\n\r\n";
+        let parsed = parse_request(request).expect("valid Content-Length request");
+        assert_eq!(parsed.body_framing, RequestBodyFraming::ContentLength(4));
+    }
+
+    #[test]
+    fn parses_chunked_request_body_framing() {
+        let request =
+            b"POST http://example.com/upload HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+        let parsed = parse_request(request).expect("valid chunked request");
+        assert_eq!(parsed.body_framing, RequestBodyFraming::Chunked);
+    }
+
+    #[test]
+    fn rejects_unsupported_transfer_encoding() {
+        let request =
+            b"POST http://example.com/upload HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n";
+        assert!(parse_request(request).is_err());
     }
 
     #[test]

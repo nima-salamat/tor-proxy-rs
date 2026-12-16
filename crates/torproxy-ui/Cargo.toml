@@ -8,3 +8,6 @@ license.workspace = true
 [dependencies]
 eframe.workspace = true
 torproxy-core = { path = "../torproxy-core" }
+tokio = { version = "1.48", features = ["rt-multi-thread", "time", "net", "io-util", "sync"] }
+torproxy-runtime = { path = "../torproxy-runtime" }
+torproxy-tor = { path = "../torproxy-tor" }
