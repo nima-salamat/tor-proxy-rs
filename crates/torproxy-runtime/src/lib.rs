@@ -139,10 +139,7 @@ impl TorRuntimeHandle {
     }
 
     /// Start one to four independently owned Tor workers as a single transaction.
-    pub async fn connect_workers(
-        &self,
-        configs: Vec<TorLaunchConfig>,
-    ) -> Result<(), RuntimeError> {
+    pub async fn connect_workers(&self, configs: Vec<TorLaunchConfig>) -> Result<(), RuntimeError> {
         let (response, receive) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::Connect { configs, response })
@@ -329,7 +326,9 @@ async fn run_actor(
                                             running_gateway.local_address(),
                                         )));
                                         stop_log_forwarders(&mut log_tasks);
-                                        for (worker_index, mut worker_logs) in started.subscribe_logs() {
+                                        for (worker_index, mut worker_logs) in
+                                            started.subscribe_logs()
+                                        {
                                             let sender = log_sender.clone();
                                             log_tasks.push(tokio::spawn(async move {
                                                 loop {
@@ -371,7 +370,9 @@ async fn run_actor(
                                                 control_address: first_report.control_address,
                                                 gateway_address,
                                                 http_address,
-                                                bootstrap_ms: first_report.bootstrap_duration.as_millis(),
+                                                bootstrap_ms: first_report
+                                                    .bootstrap_duration
+                                                    .as_millis(),
                                             },
                                         );
                                         let _ = response.send(Ok(()));
