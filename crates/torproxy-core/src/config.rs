@@ -46,6 +46,7 @@ pub struct AppConfig {
     pub manage_system_proxy_automatically: bool,
     pub http_proxy_enabled: bool,
     pub primary_tor_instances: u8,
+    pub tor_path: Option<String>,
     pub listener_overrides: ListenerOverrides,
     pub bridge_mode: String,
     pub builtin_bridge: String,
@@ -68,6 +69,7 @@ impl Default for AppConfig {
             manage_system_proxy_automatically: true,
             http_proxy_enabled: true,
             primary_tor_instances: 1,
+            tor_path: None,
             listener_overrides: ListenerOverrides::default(),
             bridge_mode: "direct".to_owned(),
             builtin_bridge: "snowflake".to_owned(),
@@ -376,11 +378,22 @@ impl SharedConfigStore {
             .and_then(|value| u8::try_from(value).ok())
             .filter(|value| (1..=4).contains(value))
             .unwrap_or(1);
-
-        let saved_bridges = raw
-            .get("bridges")
+        config.tor_path = raw
+            .get("tor_path")
             .and_then(Value::as_str)
-            .unwrap_or_default();
+            .filter(|path| !path.trim().is_empty())
+            .map(str::to_owned);
+
+        let saved_bridges = match raw.get("bridges") {
+            Some(Value::String(value)) if value.len() <= 65_536 => value.as_str(),
+            Some(Value::Null) | None => "",
+            Some(_) => {
+                return Err(ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: "bridges must be a string no longer than 65,536 characters".to_owned(),
+                });
+            }
+        };
         let legacy_bridge = raw.get("bridge").and_then(Value::as_bool).unwrap_or(false);
         config.bridge_mode = raw
             .get("bridge_mode")
@@ -543,6 +556,9 @@ impl SharedConfigStore {
             "primary_tor_instances".to_owned(),
             Value::from(config.primary_tor_instances),
         );
+        if let Some(path) = &config.tor_path {
+            raw.insert("tor_path".to_owned(), Value::from(path.as_str()));
+        }
         raw.insert(
             "bridge_mode".to_owned(),
             Value::from(config.bridge_mode.as_str()),
