@@ -396,24 +396,51 @@ impl SharedConfigStore {
                 });
             }
         };
-        let legacy_bridge = raw.get("bridge").and_then(Value::as_bool).unwrap_or(false);
-        config.bridge_mode = raw
-            .get("bridge_mode")
-            .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| if legacy_bridge { "custom" } else { "direct" }.to_owned());
-        config.builtin_bridge = raw
-            .get("builtin_bridge")
-            .and_then(Value::as_str)
-            .unwrap_or("snowflake")
-            .to_owned();
+        let legacy_bridge = match raw.get("bridge") {
+            Some(Value::Bool(value)) => *value,
+            Some(_) => {
+                return Err(ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: "bridge must be a boolean".to_owned(),
+                });
+            }
+            None => false,
+        };
+        config.bridge_mode = match raw.get("bridge_mode") {
+            Some(Value::String(mode)) => mode.clone(),
+            Some(_) => {
+                return Err(ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: "bridge_mode must be a string".to_owned(),
+                });
+            }
+            None => if legacy_bridge { "custom" } else { "direct" }.to_owned(),
+        };
+        config.builtin_bridge = match raw.get("builtin_bridge") {
+            Some(Value::String(preset)) => preset.clone(),
+            Some(_) => {
+                return Err(ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: "builtin_bridge must be a string".to_owned(),
+                });
+            }
+            None => "snowflake".to_owned(),
+        };
 
-        config.bridge_transport = match raw.get("bridge_transport").and_then(Value::as_str) {
-            Some(transport) if BRIDGE_PROFILES.contains(&transport) => transport.to_owned(),
-            Some(transport) => {
+        config.bridge_transport = match raw.get("bridge_transport") {
+            Some(Value::String(transport)) if BRIDGE_PROFILES.contains(&transport.as_str()) => {
+                transport.clone()
+            }
+            Some(Value::String(transport)) => {
                 return Err(ConfigStoreError::Invalid {
                     path: self.path.clone(),
                     reason: format!("unsupported bridge transport profile '{transport}'"),
+                });
+            }
+            Some(_) => {
+                return Err(ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: "bridge_transport must be a string".to_owned(),
                 });
             }
             None => parse_bridge_text(saved_bridges)
@@ -493,15 +520,26 @@ impl SharedConfigStore {
                 _ => {}
             }
         }
-        config.webtunnel_sni_imitation = raw
-            .get("webtunnel_sni_imitation")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
-        config.webtunnel_use_default_tls = raw
-            .get("webtunnel_use_default_tls")
-            .and_then(Value::as_bool)
-            .unwrap_or(true);
+        config.webtunnel_sni_imitation = match raw.get("webtunnel_sni_imitation") {
+            Some(Value::String(value)) => value.clone(),
+            Some(_) => {
+                return Err(ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: "webtunnel_sni_imitation must be a string".to_owned(),
+                });
+            }
+            None => String::new(),
+        };
+        config.webtunnel_use_default_tls = match raw.get("webtunnel_use_default_tls") {
+            Some(Value::Bool(value)) => *value,
+            Some(_) => {
+                return Err(ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: "webtunnel_use_default_tls must be a boolean".to_owned(),
+                });
+            }
+            None => true,
+        };
         config
             .validate()
             .map_err(|error| ConfigStoreError::Invalid {
