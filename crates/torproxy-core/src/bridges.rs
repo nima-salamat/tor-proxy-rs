@@ -22,10 +22,7 @@ impl std::error::Error for BridgeParseError {}
 
 pub fn normalize_bridge_record(input: &str) -> Result<String, String> {
     let mut line = input.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.len() >= 2
-        && line.starts_with(['"', '\''])
-        && line.ends_with(['"', '\''])
-    {
+    if line.len() >= 2 && line.starts_with(['"', '\'']) && line.ends_with(['"', '\'']) {
         line = line[1..line.len() - 1].trim().to_owned();
     }
     if line.len() > 2_048 {
@@ -208,9 +205,12 @@ fn bridge_start_end(line: &str, offset: usize) -> Option<usize> {
     }
     let mut fields = candidate.split_whitespace();
     let first = fields.next()?;
-    let authority = if SUPPORTED_BRIDGE_TRANSPORTS
-        .contains(&first.trim_matches(['"', '\'']).to_ascii_lowercase().as_str())
-    {
+    let authority = if SUPPORTED_BRIDGE_TRANSPORTS.contains(
+        &first
+            .trim_matches(['"', '\''])
+            .to_ascii_lowercase()
+            .as_str(),
+    ) {
         fields.next()?
     } else {
         first
@@ -224,15 +224,16 @@ fn split_bridge_candidates(line: &str) -> Vec<String> {
     let mut starts = Vec::new();
     let mut offset = 0usize;
     while offset < line.len() {
-        let character = line[offset..].chars().next().expect("offset is a UTF-8 boundary");
+        let character = line[offset..]
+            .chars()
+            .next()
+            .expect("offset is a UTF-8 boundary");
         let at_boundary = offset == 0
             || line[..offset]
                 .chars()
                 .next_back()
                 .is_some_and(char::is_whitespace);
-        if at_boundary
-            && let Some(end) = bridge_start_end(line, offset)
-        {
+        if at_boundary && let Some(end) = bridge_start_end(line, offset) {
             starts.push(offset);
             offset = end;
             continue;
@@ -241,11 +242,12 @@ fn split_bridge_candidates(line: &str) -> Vec<String> {
     }
 
     if starts.is_empty() {
-        return vec![line
-            .trim_matches(|character: char| {
+        return vec![
+            line.trim_matches(|character: char| {
                 character.is_ascii_whitespace() || character == ',' || character == ';'
             })
-            .to_owned()];
+            .to_owned(),
+        ];
     }
 
     let mut chunks = Vec::new();
@@ -280,7 +282,8 @@ pub fn parse_bridge_text(input: &str) -> Result<Vec<String>, BridgeParseError> {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("- ")
+        if let Some(rest) = line
+            .strip_prefix("- ")
             .or_else(|| line.strip_prefix("* "))
             .or_else(|| line.strip_prefix("• "))
         {
@@ -401,7 +404,8 @@ mod tests {
     fn accepts_quoted_ipv6_authorities_and_complete_quoted_records() {
         let fingerprint = FINGERPRINT;
         assert_eq!(
-            normalize_bridge_record(&format!("Bridge \"[2001:db8::1]:443\" {fingerprint}")).unwrap(),
+            normalize_bridge_record(&format!("Bridge \"[2001:db8::1]:443\" {fingerprint}"))
+                .unwrap(),
             format!("[2001:db8::1]:443 {fingerprint}")
         );
         assert_eq!(
