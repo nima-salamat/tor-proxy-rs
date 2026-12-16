@@ -9,6 +9,5 @@ mod pool;
 mod process;
 
 pub use config::{TorConfigError, TorLaunchConfig};
-pub use control::TorControl;
 pub use pool::{TorPoolError, TorPoolStartReport, TorPoolStopReport, TorProcessPool};
 pub use process::{TorError, TorLogLine, TorLogStream, TorProcess, TorStartReport, TorStopReport};

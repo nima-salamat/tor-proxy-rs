@@ -20,7 +20,9 @@ use torproxy_proxy::{
     GatewayMetricsSnapshot, HttpProxy, HttpProxyConfig, HttpProxyMetricsSnapshot, SocksGateway,
     SocksGatewayConfig,
 };
-use torproxy_tor::{TorLaunchConfig, TorLogLine, TorLogStream, TorProcess, TorStopReport};
+use torproxy_tor::{
+    TorLaunchConfig, TorLogLine, TorLogStream, TorPoolError, TorPoolStopReport, TorProcessPool,
+};
 
 const COMMAND_CAPACITY: usize = 32;
 const MAX_RECENT_LOG_LINES: usize = 200;
@@ -35,6 +37,9 @@ pub enum RuntimeState {
     /// still required before system proxy integration may be enabled.
     BootstrappedUnverified {
         pid: u32,
+        worker_pids: Vec<u32>,
+        worker_count: usize,
+        worker_socks_addresses: Vec<String>,
         socks_address: String,
         control_address: String,
         gateway_address: String,
@@ -43,6 +48,9 @@ pub enum RuntimeState {
     },
     Ready {
         pid: u32,
+        worker_pids: Vec<u32>,
+        worker_count: usize,
+        worker_socks_addresses: Vec<String>,
         socks_address: String,
         control_address: String,
         gateway_address: String,
@@ -98,11 +106,11 @@ pub enum RuntimeError {
 
 enum RuntimeCommand {
     Connect {
-        config: TorLaunchConfig,
+        configs: Vec<TorLaunchConfig>,
         response: oneshot::Sender<Result<(), RuntimeError>>,
     },
     Disconnect {
-        response: oneshot::Sender<Result<Option<TorStopReport>, RuntimeError>>,
+        response: oneshot::Sender<Result<Option<TorPoolStopReport>, RuntimeError>>,
     },
     NewIdentity {
         response: oneshot::Sender<Result<(), RuntimeError>>,
@@ -127,16 +135,24 @@ impl TorRuntimeHandle {
     /// SOCKS5 listener passed a protocol handshake; it does not mean egress
     /// verification or system proxy changes have completed.
     pub async fn connect(&self, config: TorLaunchConfig) -> Result<(), RuntimeError> {
+        self.connect_workers(vec![config]).await
+    }
+
+    /// Start one to four independently owned Tor workers as a single transaction.
+    pub async fn connect_workers(
+        &self,
+        configs: Vec<TorLaunchConfig>,
+    ) -> Result<(), RuntimeError> {
         let (response, receive) = oneshot::channel();
         self.commands
-            .send(RuntimeCommand::Connect { config, response })
+            .send(RuntimeCommand::Connect { configs, response })
             .await
             .map_err(|_| RuntimeError::Closed)?;
         receive.await.map_err(|_| RuntimeError::Closed)?
     }
 
     /// Cancel an in-progress startup or gracefully stop the managed Tor child.
-    pub async fn disconnect(&self) -> Result<Option<TorStopReport>, RuntimeError> {
+    pub async fn disconnect(&self) -> Result<Option<TorPoolStopReport>, RuntimeError> {
         let (response, receive) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::Disconnect { response })
@@ -222,7 +238,7 @@ async fn run_actor(
     snapshot: watch::Sender<RuntimeSnapshot>,
     config: RuntimeConfig,
 ) {
-    let mut process: Option<TorProcess> = None;
+    let mut process: Option<TorProcessPool> = None;
     let mut gateway: Option<SocksGateway> = None;
     let mut http_proxy: Option<HttpProxy> = None;
     let mut verification_task: Option<
@@ -231,14 +247,15 @@ async fn run_actor(
     let mut pending_verification_response: Option<
         oneshot::Sender<Result<EgressVerification, RuntimeError>>,
     > = None;
-    let mut log_receiver: Option<broadcast::Receiver<TorLogLine>> = None;
+    let (log_sender, mut log_receiver) = mpsc::channel::<TorLogLine>(512);
+    let mut log_tasks: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let mut metrics_tick = interval(Duration::from_secs(1));
     metrics_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
         let event = tokio::select! {
             command = commands.recv() => ActorEvent::Command(command),
-            log = next_log(&mut log_receiver) => ActorEvent::Log(log),
+            log = log_receiver.recv() => ActorEvent::Log(log),
             verification = next_verification(&mut verification_task), if verification_task.is_some() => {
                 ActorEvent::Verification(verification)
             }
@@ -247,7 +264,7 @@ async fn run_actor(
 
         match event {
             ActorEvent::Command(Some(RuntimeCommand::Connect {
-                config: tor_config,
+                configs: tor_configs,
                 response,
             })) => {
                 if process.is_some() {
@@ -256,7 +273,7 @@ async fn run_actor(
                 }
 
                 set_state(&snapshot, RuntimeState::Starting);
-                let outcome = start_interruptibly(tor_config, &mut commands, &snapshot).await;
+                let outcome = start_interruptibly(tor_configs, &mut commands, &snapshot).await;
 
                 let StartOutcome {
                     result,
@@ -283,7 +300,14 @@ async fn run_actor(
                         let _ = response.send(Err(RuntimeError::Cancelled));
                     }
                     Ok(started) => {
-                        let report = started.start_report().clone();
+                        let reports = started.start_report().workers.clone();
+                        let first_report = reports
+                            .first()
+                            .expect("validated Tor worker pool is non-empty")
+                            .clone();
+                        let worker_pids = reports.iter().map(|worker| worker.pid).collect();
+                        let worker_socks_addresses = started.socks_addresses();
+                        let worker_count = reports.len();
                         match start_gateway_for_tor(&started, config.gateway_listen_address).await {
                             Ok(running_gateway) => {
                                 let gateway_address = running_gateway.local_address().to_string();
@@ -304,19 +328,50 @@ async fn run_actor(
                                         verification_task = Some(tokio::spawn(verify_tor_egress(
                                             running_gateway.local_address(),
                                         )));
-                                        log_receiver = Some(started.subscribe_logs());
+                                        stop_log_forwarders(&mut log_tasks);
+                                        for (worker_index, mut worker_logs) in started.subscribe_logs() {
+                                            let sender = log_sender.clone();
+                                            log_tasks.push(tokio::spawn(async move {
+                                                loop {
+                                                    match worker_logs.recv().await {
+                                                        Ok(mut entry) => {
+                                                            entry.line = format!(
+                                                                "[worker {worker_index}] {}",
+                                                                entry.line
+                                                            );
+                                                            match sender.try_send(entry) {
+                                                                Ok(()) | Err(mpsc::error::TrySendError::Full(_)) => {}
+                                                                Err(mpsc::error::TrySendError::Closed(_)) => break,
+                                                            }
+                                                        }
+                                                        Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                                                            let _ = sender.try_send(TorLogLine {
+                                                                stream: TorLogStream::Stderr,
+                                                                line: format!(
+                                                                    "[worker {worker_index}] Log stream skipped {skipped} messages."
+                                                                ),
+                                                            });
+                                                        }
+                                                        Err(broadcast::error::RecvError::Closed) => break,
+                                                    }
+                                                }
+                                            }));
+                                        }
                                         process = Some(started);
                                         gateway = Some(running_gateway);
                                         http_proxy = Some(running_http);
                                         set_state(
                                             &snapshot,
                                             RuntimeState::BootstrappedUnverified {
-                                                pid: report.pid,
-                                                socks_address: report.socks_address,
-                                                control_address: report.control_address,
+                                                pid: first_report.pid,
+                                                worker_pids,
+                                                worker_count,
+                                                worker_socks_addresses,
+                                                socks_address: first_report.socks_address,
+                                                control_address: first_report.control_address,
                                                 gateway_address,
                                                 http_address,
-                                                bootstrap_ms: report.bootstrap_duration.as_millis(),
+                                                bootstrap_ms: first_report.bootstrap_duration.as_millis(),
                                             },
                                         );
                                         let _ = response.send(Ok(()));
@@ -372,7 +427,7 @@ async fn run_actor(
                         }
                     }
                     Err(error) => {
-                        let cancelled = matches!(&error, torproxy_tor::TorError::Cancelled);
+                        let cancelled = error.is_cancelled();
                         let message = error.to_string();
                         if cancelled {
                             set_state(&snapshot, RuntimeState::Stopped);
@@ -416,6 +471,7 @@ async fn run_actor(
             }
             ActorEvent::Command(Some(RuntimeCommand::Disconnect { response })) => {
                 if process.is_none() {
+                    stop_log_forwarders(&mut log_tasks);
                     cancel_verification(&mut verification_task, &mut pending_verification_response);
                     let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                     set_gateway_metrics(&snapshot, None);
@@ -435,7 +491,7 @@ async fn run_actor(
                     continue;
                 }
 
-                log_receiver = None;
+                stop_log_forwarders(&mut log_tasks);
                 cancel_verification(&mut verification_task, &mut pending_verification_response);
                 set_state(&snapshot, RuntimeState::Stopping);
                 let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
@@ -473,6 +529,7 @@ async fn run_actor(
                 }
             }
             ActorEvent::Command(Some(RuntimeCommand::Shutdown { response })) => {
+                stop_log_forwarders(&mut log_tasks);
                 cancel_verification(&mut verification_task, &mut pending_verification_response);
                 set_state(&snapshot, RuntimeState::Stopping);
                 let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
@@ -488,6 +545,7 @@ async fn run_actor(
                 return;
             }
             ActorEvent::Command(None) => {
+                stop_log_forwarders(&mut log_tasks);
                 cancel_verification(&mut verification_task, &mut pending_verification_response);
                 let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                 set_gateway_metrics(&snapshot, None);
@@ -500,21 +558,7 @@ async fn run_actor(
                 set_state_from_stop(&snapshot, result);
                 return;
             }
-            ActorEvent::Log(Some(Ok(log))) => push_log(&snapshot, log),
-            ActorEvent::Log(Some(Err(broadcast::error::RecvError::Lagged(count)))) => {
-                push_log(
-                    &snapshot,
-                    TorLogLine {
-                        stream: TorLogStream::Stderr,
-                        line: format!(
-                            "The UI log stream skipped {count} buffered Tor log messages."
-                        ),
-                    },
-                );
-            }
-            ActorEvent::Log(Some(Err(broadcast::error::RecvError::Closed))) => {
-                log_receiver = None;
-            }
+            ActorEvent::Log(Some(log)) => push_log(&snapshot, log),
             ActorEvent::Log(None) => {}
             ActorEvent::Verification(result) => {
                 verification_task = None;
@@ -597,18 +641,20 @@ async fn run_actor(
 }
 
 async fn start_gateway_for_tor(
-    tor: &TorProcess,
+    tor: &TorProcessPool,
     listen_address: SocketAddr,
 ) -> Result<SocksGateway, RuntimeError> {
-    let upstream = tor
-        .start_report()
-        .socks_address
-        .parse::<SocketAddr>()
-        .map_err(|error| {
-            RuntimeError::Proxy(format!("Managed Tor SOCKS address is invalid: {error}"))
-        })?;
+    let upstreams = tor
+        .socks_addresses()
+        .into_iter()
+        .map(|address| {
+            address.parse::<SocketAddr>().map_err(|error| {
+                RuntimeError::Proxy(format!("Managed Tor SOCKS address is invalid: {error}"))
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
 
-    SocksGateway::start(SocksGatewayConfig::new(listen_address, vec![upstream]))
+    SocksGateway::start(SocksGatewayConfig::new(listen_address, upstreams))
         .await
         .map_err(|error| RuntimeError::Proxy(error.to_string()))
 }
@@ -652,8 +698,8 @@ async fn stop_proxy_stack(
 
 fn combine_disconnect_results(
     gateway_result: Result<(), RuntimeError>,
-    tor_result: Result<Option<TorStopReport>, RuntimeError>,
-) -> Result<Option<TorStopReport>, RuntimeError> {
+    tor_result: Result<Option<TorPoolStopReport>, RuntimeError>,
+) -> Result<Option<TorPoolStopReport>, RuntimeError> {
     match (gateway_result, tor_result) {
         (Ok(()), Ok(report)) => Ok(report),
         (Err(proxy_error), Ok(_)) => Err(proxy_error),
@@ -680,7 +726,7 @@ fn combine_shutdown_results(
 
 enum ActorEvent {
     Command(Option<RuntimeCommand>),
-    Log(Option<Result<TorLogLine, broadcast::error::RecvError>>),
+    Log(Option<TorLogLine>),
     Verification(
         Option<Result<Result<EgressVerification, EgressVerificationError>, tokio::task::JoinError>>,
     ),
@@ -688,20 +734,20 @@ enum ActorEvent {
 }
 
 struct StartOutcome {
-    result: Result<TorProcess, torproxy_tor::TorError>,
+    result: Result<TorProcessPool, TorPoolError>,
     cancel_requested: bool,
     channel_closed: bool,
-    disconnect_response: Option<oneshot::Sender<Result<Option<TorStopReport>, RuntimeError>>>,
+    disconnect_response: Option<oneshot::Sender<Result<Option<TorPoolStopReport>, RuntimeError>>>,
     shutdown_response: Option<oneshot::Sender<Result<(), RuntimeError>>>,
 }
 
 async fn start_interruptibly(
-    config: TorLaunchConfig,
+    configs: Vec<TorLaunchConfig>,
     commands: &mut mpsc::Receiver<RuntimeCommand>,
     snapshot: &watch::Sender<RuntimeSnapshot>,
 ) -> StartOutcome {
     let (cancel_sender, cancel_receiver) = watch::channel(false);
-    let start = TorProcess::start_with_cancel(config, cancel_receiver);
+    let start = TorProcessPool::start_with_cancel(configs, cancel_receiver);
     tokio::pin!(start);
 
     let mut cancel_requested = false;
@@ -757,12 +803,9 @@ async fn start_interruptibly(
     }
 }
 
-async fn next_log(
-    receiver: &mut Option<broadcast::Receiver<TorLogLine>>,
-) -> Option<Result<TorLogLine, broadcast::error::RecvError>> {
-    match receiver {
-        Some(receiver) => Some(receiver.recv().await),
-        None => std::future::pending().await,
+fn stop_log_forwarders(tasks: &mut Vec<tokio::task::JoinHandle<()>>) {
+    for task in tasks.drain(..) {
+        task.abort();
     }
 }
 
@@ -795,6 +838,9 @@ fn set_verified_state(sender: &watch::Sender<RuntimeSnapshot>, verification: &Eg
     sender.send_modify(|snapshot| {
         if let RuntimeState::BootstrappedUnverified {
             pid,
+            worker_pids,
+            worker_count,
+            worker_socks_addresses,
             socks_address,
             control_address,
             gateway_address,
@@ -804,6 +850,9 @@ fn set_verified_state(sender: &watch::Sender<RuntimeSnapshot>, verification: &Eg
         {
             snapshot.state = RuntimeState::Ready {
                 pid,
+                worker_pids,
+                worker_count,
+                worker_socks_addresses,
                 socks_address,
                 control_address,
                 gateway_address,
@@ -819,6 +868,9 @@ fn set_bootstrapped_unverified(sender: &watch::Sender<RuntimeSnapshot>) {
     sender.send_modify(|snapshot| {
         if let RuntimeState::Ready {
             pid,
+            worker_pids,
+            worker_count,
+            worker_socks_addresses,
             socks_address,
             control_address,
             gateway_address,
@@ -829,6 +881,9 @@ fn set_bootstrapped_unverified(sender: &watch::Sender<RuntimeSnapshot>) {
         {
             snapshot.state = RuntimeState::BootstrappedUnverified {
                 pid,
+                worker_pids,
+                worker_count,
+                worker_socks_addresses,
                 socks_address,
                 control_address,
                 gateway_address,
@@ -881,7 +936,7 @@ fn set_state_from_stop<T>(
     }
 }
 
-fn runtime_tor_error(error: torproxy_tor::TorError) -> RuntimeError {
+fn runtime_tor_error(error: TorPoolError) -> RuntimeError {
     RuntimeError::Tor(error.to_string())
 }
 
