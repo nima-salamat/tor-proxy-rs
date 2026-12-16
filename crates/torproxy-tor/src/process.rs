@@ -422,11 +422,16 @@ fn write_torrc(config: &TorLaunchConfig, data_directory: &Path) -> Result<PathBu
         contents.push_str("UseBridges 1\n");
         let needs_transport = config.bridges.iter().any(|bridge| {
             bridge.split_whitespace().next().is_some_and(|name| {
-                matches!(name.to_ascii_lowercase().as_str(), "obfs4" | "snowflake" | "webtunnel" | "meek_lite")
+                matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "obfs4" | "snowflake" | "webtunnel" | "meek_lite"
+                )
             })
         });
         if needs_transport {
-            let executable = config.transport_executable.as_deref()
+            let executable = config
+                .transport_executable
+                .as_deref()
                 .ok_or(crate::TorConfigError::MissingTransportExecutable)?;
             contents.push_str("ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec ");
             contents.push_str(&transport_exec_path(executable)?);
@@ -434,13 +439,18 @@ fn write_torrc(config: &TorLaunchConfig, data_directory: &Path) -> Result<PathBu
         }
         for bridge in &config.bridges {
             let mut fields: Vec<String> = bridge.split_whitespace().map(str::to_owned).collect();
-            let is_webtunnel = fields.first().is_some_and(|name| name.eq_ignore_ascii_case("webtunnel"));
+            let is_webtunnel = fields
+                .first()
+                .is_some_and(|name| name.eq_ignore_ascii_case("webtunnel"));
             if is_webtunnel && config.webtunnel_use_default_tls {
                 fields.retain(|field| !field.to_ascii_lowercase().starts_with("utls="));
                 fields.push("utls=none".to_owned());
             }
-            if is_webtunnel && !config.webtunnel_sni_imitation.is_empty()
-                && !fields.iter().any(|field| field.to_ascii_lowercase().starts_with("sni-imitation="))
+            if is_webtunnel
+                && !config.webtunnel_sni_imitation.is_empty()
+                && !fields
+                    .iter()
+                    .any(|field| field.to_ascii_lowercase().starts_with("sni-imitation="))
             {
                 fields.push(format!("sni-imitation={}", config.webtunnel_sni_imitation));
             }
@@ -491,7 +501,8 @@ fn write_torrc(config: &TorLaunchConfig, data_directory: &Path) -> Result<PathBu
 }
 
 fn transport_exec_path(path: &Path) -> Result<String, TorError> {
-    let mut value = path.to_str()
+    let mut value = path
+        .to_str()
         .ok_or_else(|| TorError::InvalidTransportPath(path.to_path_buf()))?
         .to_owned();
     if value.chars().any(char::is_whitespace) {
@@ -500,9 +511,17 @@ fn transport_exec_path(path: &Path) -> Result<String, TorError> {
             use std::ffi::OsString;
             use std::os::windows::ffi::{OsStrExt, OsStringExt};
             unsafe extern "system" {
-                fn GetShortPathNameW(long_path: *const u16, short_path: *mut u16, buffer_length: u32) -> u32;
+                fn GetShortPathNameW(
+                    long_path: *const u16,
+                    short_path: *mut u16,
+                    buffer_length: u32,
+                ) -> u32;
             }
-            let input: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            let input: Vec<u16> = path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
             let mut buffer = vec![0_u16; 32_768];
             let length = unsafe {
                 GetShortPathNameW(input.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32)
@@ -512,7 +531,8 @@ fn transport_exec_path(path: &Path) -> Result<String, TorError> {
             }
             buffer.truncate(length as usize);
             value = PathBuf::from(OsString::from_wide(&buffer))
-                .to_str().ok_or_else(|| TorError::InvalidTransportPath(path.to_path_buf()))?
+                .to_str()
+                .ok_or_else(|| TorError::InvalidTransportPath(path.to_path_buf()))?
                 .to_owned();
         }
         #[cfg(not(windows))]
@@ -724,10 +744,15 @@ mod tests {
     }
     #[test]
     fn webtunnel_bridge_torrc_uses_lyrebird_and_python_tls_compatibility() {
-        let root = std::env::temp_dir().join(format!("torproxy-bridge-torrc-{}", std::process::id()));
+        let root =
+            std::env::temp_dir().join(format!("torproxy-bridge-torrc-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("pluggable_transports")).unwrap();
-        let lyrebird = root.join("pluggable_transports").join(if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" });
+        let lyrebird = root.join("pluggable_transports").join(if cfg!(windows) {
+            "lyrebird.exe"
+        } else {
+            "lyrebird"
+        });
         fs::write(&lyrebird, b"transport placeholder").unwrap();
 
         let mut config = TorLaunchConfig::new("tor", root.join("data"), 19_155, 19_156);
@@ -740,13 +765,15 @@ mod tests {
         let torrc = write_torrc(&config, &root).expect("Tor configuration should be generated");
         let contents = fs::read_to_string(&torrc).unwrap();
         assert!(contents.contains("UseBridges 1"));
-        assert!(contents.contains("ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec "));
-        assert!(contents.contains("Bridge webtunnel 198.51.100.20:443 0123456789ABCDEF0123456789ABCDEF01234567"));
+        assert!(
+            contents.contains("ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec ")
+        );
+        assert!(contents.contains(
+            "Bridge webtunnel 198.51.100.20:443 0123456789ABCDEF0123456789ABCDEF01234567"
+        ));
         assert!(contents.contains("utls=none"));
         assert!(contents.contains("sni-imitation=front.example"));
 
         let _ = fs::remove_dir_all(root);
     }
-
-
 }
