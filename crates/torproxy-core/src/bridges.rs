@@ -200,25 +200,24 @@ fn parse_authority(authority: &str) -> Result<(String, u16), String> {
 
 fn bridge_start_end(line: &str, offset: usize) -> Option<usize> {
     let mut candidate = &line[offset..];
-    if candidate
+    let has_torrc_prefix = candidate
         .get(..7)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bridge "))
-    {
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bridge "));
+    if has_torrc_prefix {
         candidate = candidate[7..].trim_start();
     }
     let mut fields = candidate.split_whitespace();
     let first = fields.next()?;
-    let authority = if SUPPORTED_BRIDGE_TRANSPORTS.contains(
-        &first
-            .trim_matches(|character| character == '"' || character == '\'')
-            .to_ascii_lowercase()
-            .as_str(),
-    ) {
-        fields.next()?
-    } else {
-        first
-    };
-    parse_authority(authority.trim_matches(|character| character == '"' || character == '\'')).ok()?;
+    let is_transport = SUPPORTED_BRIDGE_TRANSPORTS
+        .contains(&first.to_ascii_lowercase().as_str());
+    if !has_torrc_prefix && !is_transport {
+        // A bare standard bridge address is valid as a whole record, but
+        // cannot unambiguously start another record inside an argument tail.
+        return None;
+    }
+    let authority = if is_transport { fields.next()? } else { first };
+    let authority = authority.trim_matches(|character| character == '"' || character == '\'');
+    parse_authority(authority).ok()?;
     let relative = line[offset..].find(authority)?;
     Some(offset + relative + authority.len())
 }
