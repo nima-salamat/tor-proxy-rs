@@ -417,9 +417,15 @@ impl TorProxyApp {
         records.remove(index);
         self.config.bridges = records.join("\n");
         self.config.sync_active_bridge_profile();
-        if self.bridge_editing == Some(index) {
-            self.bridge_editing = None;
-            self.bridge_input.clear();
+        match self.bridge_editing {
+            Some(editing) if editing == index => {
+                self.bridge_editing = None;
+                self.bridge_input.clear();
+            }
+            Some(editing) if editing > index => {
+                self.bridge_editing = Some(editing - 1);
+            }
+            _ => {}
         }
         if !self.persist_config() {
             self.config = previous_config;
