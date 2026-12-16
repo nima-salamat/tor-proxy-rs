@@ -867,7 +867,7 @@ mod tests {
     }
 
     #[test]
-    fn explicit_empty_active_list_does_not_replace_a_saved_python_profile() {
+    fn explicit_empty_active_list_is_mirrored_to_the_selected_profile_like_python() {
         let directory = std::env::temp_dir().join(format!(
             "torproxy-config-empty-profile-{}",
             std::process::id()
@@ -889,7 +889,7 @@ mod tests {
 
         let config = SharedConfigStore::at(&path).load().unwrap();
         assert_eq!(config.bridges, "");
-        assert_eq!(config.bridge_profiles["obfs4"], "obfs4 198.51.100.8:443");
+        assert_eq!(config.bridge_profiles["obfs4"], "");
         let _ = fs::remove_dir_all(directory);
     }
 
