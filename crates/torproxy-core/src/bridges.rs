@@ -80,32 +80,32 @@ fn normalize_bridge_with_transport(
     authority: &str,
     mut tail: Vec<String>,
 ) -> Result<String, String> {
-    // Permit fingerprints split into multiple clipboard chunks only when the
-    // chunks are all hexadecimal and together form the exact Tor fingerprint.
-    let first_option = tail.iter().position(|token| token.contains('=')).unwrap_or(tail.len());
+    // Permit fingerprints split into multiple clipboard chunks only when they
+    // form one exact 40-character Tor identity fingerprint.
+    let mut first_option = tail.iter().position(|token| token.contains('=')).unwrap_or(tail.len());
     if first_option > 1
         && tail[..first_option].iter().all(|token| {
-            !token.is_empty() && token.len() <= 40 && token.bytes().all(|b| b.is_ascii_hexdigit())
+            !token.is_empty() && token.len() <= 40 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
         })
         && tail[..first_option].iter().map(String::len).sum::<usize>() == 40
     {
         let joined = tail[..first_option].join("");
         tail.splice(..first_option, [joined]);
+        first_option = 1;
     }
 
-    let mut output_options = Vec::new();
-    // Most Tor bridge sources use a positional 40-character identity fingerprint.
-    // Snowflake and some provider formats instead use fingerprint=...; preserve
-    // that key/value form while validating both representations.
-    let first_option = tail.iter().position(|token| token.contains('=')).unwrap_or(tail.len());
-    if first_option > 0 {
+    let positional_fingerprint = if first_option > 0 {
         let fingerprint = tail[..first_option].join("");
         if fingerprint.len() != 40 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err("The bridge fingerprint must be exactly 40 hexadecimal characters.".to_owned());
         }
         tail.drain(..first_option);
-    }
+        Some(fingerprint)
+    } else {
+        None
+    };
 
+    let mut output_options = Vec::new();
     for token in tail {
         let (key, value) = token.split_once('=').ok_or_else(|| {
             "All bridge options after the fingerprint must use key=value format.".to_owned()
@@ -128,10 +128,15 @@ fn normalize_bridge_with_transport(
     } else {
         format!("{transport} {authority}")
     };
-    if output_options.is_empty() {
+    let mut suffix = Vec::new();
+    if let Some(fingerprint) = positional_fingerprint {
+        suffix.push(fingerprint);
+    }
+    suffix.extend(output_options);
+    if suffix.is_empty() {
         Ok(prefix)
     } else {
-        Ok(format!("{prefix} {}", output_options.join(" ")))
+        Ok(format!("{prefix} {}", suffix.join(" ")))
     }
 }
 
@@ -173,7 +178,9 @@ pub fn parse_bridge_text(input: &str) -> Result<Vec<String>, BridgeParseError> {
             let bytes = line.as_bytes();
             let ordinal_end = bytes.iter().position(|b| *b == b'.' || *b == b')');
             if let Some(end) = ordinal_end
-                && end > 0 && end <= 3 && bytes[..end].iter().all(u8::is_ascii_digit)
+                && end > 0 && end <= 3
+                && bytes.get(end + 1) == Some(&b' ')
+                && bytes[..end].iter().all(u8::is_ascii_digit)
             {
                 line = line[end + 1..].trim();
             }
