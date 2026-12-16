@@ -40,3 +40,10 @@ This preview does not provide full feature parity with the Python/PySide6 TorPro
 ## Validation
 
 The source commit used for this preview passed the repository CI on Windows and Linux, including formatting, workspace tests, Clippy with warnings denied, and workspace checks.
+
+
+## Package files
+
+- TorProxy-RS-v0.1.0-windows-x86_64.zip
+- TorProxy-RS-v0.1.0-linux-x86_64.tar.gz
+- SHA256SUMS.txt
