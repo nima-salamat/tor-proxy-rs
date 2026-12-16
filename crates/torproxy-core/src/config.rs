@@ -329,6 +329,8 @@ impl SharedConfigStore {
             return Ok(config);
         }
         let raw = self.read_object()?;
+        // Loading a legacy JSON object intentionally maps individual persisted keys.
+        #[allow(clippy::field_reassign_with_default)]
         let mut config = AppConfig::default();
         config.schema_version = raw
             .get("schema_version")
@@ -384,12 +386,12 @@ impl SharedConfigStore {
         }
         if let Some(profiles) = raw.get("bridge_profiles").and_then(Value::as_object) {
             for (transport, value) in profiles {
-                if BRIDGE_PROFILES.contains(&transport.as_str()) {
-                    if let Some(text) = value.as_str() {
-                        config
-                            .bridge_profiles
-                            .insert(transport.clone(), text.to_owned());
-                    }
+                if BRIDGE_PROFILES.contains(&transport.as_str())
+                    && let Some(text) = value.as_str()
+                {
+                    config
+                        .bridge_profiles
+                        .insert(transport.clone(), text.to_owned());
                 }
             }
         }
