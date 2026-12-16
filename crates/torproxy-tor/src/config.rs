@@ -75,6 +75,20 @@ impl TorLaunchConfig {
             return Err(TorConfigError::TooManyBridges);
         }
 
+        for bridge in &self.bridges {
+            let value = bridge.trim();
+            if value.is_empty()
+                || value.len() > 2_048
+                || value.bytes().any(|byte| !(0x20..=0x7e).contains(&byte))
+                || value.starts_with('#')
+            {
+                return Err(TorConfigError::InvalidBridgeRecord);
+            }
+        }
+        if !self.webtunnel_sni_imitation.is_empty() {
+            validate_sni_hostname(&self.webtunnel_sni_imitation)?;
+        }
+
         let uses_pluggable_transport = self.bridges.iter().any(|bridge| {
             bridge.split_whitespace().next().is_some_and(|transport| {
                 matches!(
@@ -104,20 +118,6 @@ impl TorLaunchConfig {
                 {
                     return Err(TorConfigError::MissingTransportExecutable);
                 }
-            }
-        }
-        if !self.webtunnel_sni_imitation.is_empty() {
-            validate_sni_hostname(&self.webtunnel_sni_imitation)?;
-        }
-
-        for bridge in &self.bridges {
-            let value = bridge.trim();
-            if value.is_empty()
-                || value.len() > 2_048
-                || value.bytes().any(|byte| !(0x20..=0x7e).contains(&byte))
-                || value.starts_with('#')
-            {
-                return Err(TorConfigError::InvalidBridgeRecord);
             }
         }
 
