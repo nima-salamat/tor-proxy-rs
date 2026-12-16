@@ -252,12 +252,13 @@ impl TorProxyApp {
                     Some("Tor worker ControlPort allocation overflowed.".to_owned());
                 return;
             };
-            // Match Python TorProxy's persistent data tree:
-            // %LOCALAPPDATA%/TorProxy/tor/primary/worker-N or XDG_DATA_HOME/torproxy/...
-            let data_directory = data_root
-                .join("tor")
-                .join("primary")
-                .join(format!("worker-{}", index + 1));
+            // Share the exact Tor DataDirectory layout used by the Python app:
+            // worker 1: data/tor; additional workers: data/tor-workers/instance-N.
+            let data_directory = if index == 0 {
+                data_root.join("tor")
+            } else {
+                data_root.join("tor-workers").join(format!("instance-{}", index + 1))
+            };
             let mut launch = TorLaunchConfig::new(
                 executable.clone(),
                 data_directory,
