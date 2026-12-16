@@ -374,12 +374,23 @@ impl SharedConfigStore {
             .get("http_proxy_enabled")
             .and_then(Value::as_bool)
             .unwrap_or(true);
-        config.primary_tor_instances = raw
-            .get("primary_tor_instances")
-            .and_then(Value::as_u64)
-            .and_then(|value| u8::try_from(value).ok())
-            .filter(|value| (1..=4).contains(value))
-            .unwrap_or(1);
+        config.primary_tor_instances = match raw.get("primary_tor_instances") {
+            Some(Value::Number(value)) => value
+                .as_u64()
+                .and_then(|value| u8::try_from(value).ok())
+                .filter(|value| (1..=4).contains(value))
+                .ok_or_else(|| ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: "primary_tor_instances must be an integer between 1 and 4".to_owned(),
+                })?,
+            Some(_) => {
+                return Err(ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: "primary_tor_instances must be an integer between 1 and 4".to_owned(),
+                });
+            }
+            None => 1,
+        };
         config.tor_path = raw
             .get("tor_path")
             .and_then(Value::as_str)
@@ -388,7 +399,7 @@ impl SharedConfigStore {
 
         let saved_bridges = match raw.get("bridges") {
             Some(Value::String(value)) if value.len() <= 65_536 => value.as_str(),
-            Some(Value::Null) | None => "",
+            None => "",
             Some(_) => {
                 return Err(ConfigStoreError::Invalid {
                     path: self.path.clone(),
