@@ -428,6 +428,22 @@ mod tests {
     }
 
     #[test]
+    fn splits_ordinary_direct_bridge_records_only_with_torrc_prefixes() {
+        let text = format!(
+            "Bridge 198.51.100.8:443 {FINGERPRINT} Bridge 198.51.100.9:443 {FINGERPRINT}"
+        );
+        let records = parse_bridge_text(&text).unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records[0].starts_with("198.51.100.8:443 "));
+        assert!(records[1].starts_with("198.51.100.9:443 "));
+
+        let ambiguous = format!(
+            "198.51.100.8:443 {FINGERPRINT} 198.51.100.9:443 {FINGERPRINT}"
+        );
+        assert!(parse_bridge_text(&ambiguous).is_err());
+    }
+
+    #[test]
     fn infers_webtunnel_when_transport_label_is_missing() {
         let record = normalize_bridge_record(
             "[2001:db8::1]:443 fingerprint=0123456789ABCDEF0123456789ABCDEF01234567 url=https://bridge.example/tunnel ver=0.0.1"
