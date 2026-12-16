@@ -848,14 +848,16 @@ mod tests {
 
     #[test]
     fn builtin_torrc_uses_exact_bundle_protocol_and_arguments() {
-        let root = std::env::temp_dir().join(format!(
-            "torproxy-builtin-torrc-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("torproxy-builtin-torrc-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let plugin_directory = root.join("pluggable_transports");
         fs::create_dir_all(&plugin_directory).unwrap();
-        let executable = plugin_directory.join(if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" });
+        let executable = plugin_directory.join(if cfg!(windows) {
+            "lyrebird.exe"
+        } else {
+            "lyrebird"
+        });
         fs::write(&executable, b"verified test transport").unwrap();
 
         let record = "snowflake 192.0.2.3:80 fingerprint=0123456789ABCDEF0123456789ABCDEF01234567 url=https://front.example/";
