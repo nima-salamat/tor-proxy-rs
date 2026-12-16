@@ -664,7 +664,7 @@ mod tests {
         assert_eq!(loaded.transport, "snowflake");
         assert_eq!(loaded.records, vec![bridge]);
         assert_eq!(loaded.protocols, "snowflake");
-        let _ = fs::remove_dir_all(tor.parent().unwrap());
+        let _ = fs::remove_dir_all(tor.parent().unwrap().parent().unwrap());
         let _ = fs::remove_file(archive);
     }
 
@@ -690,7 +690,7 @@ mod tests {
         let loaded = load_builtin_bridge(&tor, "meek").unwrap();
         assert_eq!(loaded.transport, "meek_lite");
         assert_eq!(loaded.records, vec![bridge]);
-        let _ = fs::remove_dir_all(tor.parent().unwrap());
+        let _ = fs::remove_dir_all(tor.parent().unwrap().parent().unwrap());
         let _ = fs::remove_file(archive);
     }
 
@@ -710,7 +710,12 @@ mod tests {
                 "ClientTransportPlugin snowflake exec ./TorBrowser/Tor/PluggableTransports/{plugin_name}"
             )}),
         );
-        let marker_path = tor.parent().unwrap().join(".torproxy-verified.json");
+        let marker_path = tor
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join(".torproxy-verified.json");
         let mut marker: serde_json::Value =
             serde_json::from_slice(&fs::read(&marker_path).unwrap()).unwrap();
         marker["verification_method"] = serde_json::Value::String("local_unverified".to_owned());
@@ -722,7 +727,7 @@ mod tests {
         ));
         assert!(verify_managed_bundle(&tor).is_ok());
 
-        let _ = fs::remove_dir_all(tor.parent().unwrap());
+        let _ = fs::remove_dir_all(tor.parent().unwrap().parent().unwrap());
         let _ = fs::remove_file(archive);
     }
 
@@ -758,7 +763,7 @@ mod tests {
         );
         fs::write(&archive, b"tampered").unwrap();
         assert!(load_builtin_bridge(&tor, "snowflake").is_err());
-        let _ = fs::remove_dir_all(tor.parent().unwrap());
+        let _ = fs::remove_dir_all(tor.parent().unwrap().parent().unwrap());
         let _ = fs::remove_file(archive);
     }
 }
