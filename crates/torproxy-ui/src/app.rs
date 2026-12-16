@@ -129,7 +129,7 @@ impl TorProxyApp {
             spawn_tor_runtime()
         };
         let (action_sender, action_receiver) = mpsc::channel();
-        let tor_executable_result = detect_tor_executable();
+        let tor_executable_result = detect_tor_executable(config.tor_path.as_deref());
 
         Self {
             config,
@@ -185,10 +185,10 @@ impl TorProxyApp {
             }
         };
 
-        let bridge_records = match self.config.bridge_mode.as_str() {
-            "direct" => Vec::new(),
+        let (bridge_records, builtin_preset) = match self.config.bridge_mode.as_str() {
+            "direct" => (Vec::new(), None),
             "custom" => match parse_bridge_text(&self.config.bridges) {
-                Ok(records) if !records.is_empty() => records,
+                Ok(records) if !records.is_empty() => (records, None),
                 Ok(_) => {
                     self.action_error = Some(
                         "Custom bridge mode is enabled, but the bridge list is empty.".to_owned(),
@@ -202,10 +202,11 @@ impl TorProxyApp {
                     return;
                 }
             },
+            "builtin" if matches!(self.config.builtin_bridge.as_str(), "snowflake" | "meek") => {
+                (Vec::new(), Some(self.config.builtin_bridge.clone()))
+            }
             "builtin" => {
-                self.action_error = Some(
-                    "This configuration uses a Python-managed built-in bridge preset. Built-in bundle bridge verification is not yet available in the Rust runtime; switch to Custom or Direct mode.".to_owned()
-                );
+                self.action_error = Some("The saved built-in bridge preset is invalid.".to_owned());
                 return;
             }
             mode => {
@@ -214,7 +215,9 @@ impl TorProxyApp {
             }
         };
 
-        let needs_transport = bridge_records.iter().any(|record| {
+        // Built-in presets resolve the exact transport executable and plugin
+        // declaration from the hash-verified bundle inside TorProcess::start.
+        let needs_transport = builtin_preset.is_none() && bridge_records.iter().any(|record| {
             record.split_whitespace().next().is_some_and(|name| {
                 SUPPORTED_BRIDGE_TRANSPORTS.contains(&name.to_ascii_lowercase().as_str())
             })
@@ -227,11 +230,7 @@ impl TorProxyApp {
             };
             let transport_directory = tor_directory.join("pluggable_transports");
             let candidates = [
-                transport_directory.join(if cfg!(windows) {
-                    "lyrebird.exe"
-                } else {
-                    "lyrebird"
-                }),
+                transport_directory.join(if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" }),
                 transport_directory.join("lyrebird"),
                 transport_directory.join("lyrebird.exe"),
             ];
@@ -274,6 +273,7 @@ impl TorProxyApp {
             let mut launch =
                 TorLaunchConfig::new(executable.clone(), data_directory, socks_port, control_port);
             launch.bridges = bridge_records.clone();
+            launch.builtin_bridge_preset = builtin_preset.clone();
             launch.transport_executable = transport_executable.clone();
             launch.webtunnel_sni_imitation = self.config.webtunnel_sni_imitation.clone();
             launch.webtunnel_use_default_tls = self.config.webtunnel_use_default_tls;
@@ -419,33 +419,77 @@ impl TorProxyApp {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let mode_label = match self.config.bridge_mode.as_str() {
-                        "direct" => "Direct connection",
-                        "custom" => "Custom bridges enabled",
-                        "builtin" => "Built-in preset (Python)",
-                        _ => "Unknown",
-                    };
-                    ui.label(RichText::new(mode_label).strong());
-                });
-            });
-            ui.add_space(8.0);
-
-            let mut mode = self.config.bridge_mode.clone();
-            egui::ComboBox::from_id_salt("bridge_mode")
-                .selected_text(match mode.as_str() {
-                    "direct" => "Direct connection",
-                    "custom" => "Use custom bridges",
-                    "builtin" => "Built-in preset (not supported yet)",
-                    _ => "Unknown mode",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut mode, "direct".to_owned(), "Direct connection");
-                    ui.selectable_value(&mut mode, "custom".to_owned(), "Use custom bridges");
-                });
-            if mode != self.config.bridge_mode {
-                self.config.bridge_mode = mode;
-                self.persist_config();
-            }
+                "direct" => "Direct connection",
+                "custom" => "Custom bridges enabled",
+                "builtin" if self.config.builtin_bridge == "meek" => "Built-in Meek",
+                "builtin" => "Built-in Snowflake",
+                _ => "Unknown",
+            };
+            ui.label(RichText::new(mode_label).strong());
         });
+        ui.add_space(8.0);
+
+        let current_mode = if self.config.bridge_mode == "builtin" {
+            format!("builtin:{}", self.config.builtin_bridge)
+        } else {
+            self.config.bridge_mode.clone()
+        };
+        let mut selected_mode = current_mode.clone();
+        egui::ComboBox::from_id_salt("bridge_mode")
+            .selected_text(match selected_mode.as_str() {
+                "direct" => "Direct connection",
+                "custom" => "Custom bridge records",
+                "builtin:snowflake" => "Built-in Snowflake",
+                "builtin:meek" => "Built-in Meek",
+                _ => "Select bridge mode",
+            })
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut selected_mode, "direct".to_owned(), "Direct connection");
+                ui.selectable_value(&mut selected_mode, "custom".to_owned(), "Custom bridge records");
+                ui.selectable_value(&mut selected_mode, "builtin:snowflake".to_owned(), "Built-in Snowflake");
+                ui.selectable_value(&mut selected_mode, "builtin:meek".to_owned(), "Built-in Meek");
+            });
+        if selected_mode != current_mode {
+            if let Some(preset) = selected_mode.strip_prefix("builtin:") {
+                self.config.bridge_mode = "builtin".to_owned();
+                self.config.builtin_bridge = preset.to_owned();
+            } else {
+                self.config.bridge_mode = selected_mode;
+            }
+            self.bridge_error = None;
+            self.persist_config();
+        }
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.label(RichText::new("BRIDGE ROUTING").size(9.0).strong().color(ui.visuals().weak_text_color()));
+            ui.heading("Connection mode");
+            ui.label(RichText::new("Bridge settings are saved in the shared Python config.json and applied on the next Tor start.").size(10.0).color(ui.visuals().weak_text_color()));
+        });
+
+        if self.config.bridge_mode == "builtin" {
+            ui.add_space(10.0);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                let preset_name = if self.config.builtin_bridge == "meek" { "Meek" } else { "Snowflake" };
+                ui.label(RichText::new("BUILT-IN BRIDGE PRESET").strong().color(Color32::from_rgb(105, 190, 160)));
+                ui.heading(format!("{preset_name}"));
+                ui.label("The preset is read from the selected Tor Expert Bundle's pt_config.json and torrc-defaults. Before Tor starts, TorProxy checks the bundle's provenance marker, SHA-256 archive digest and installed transport binary.");
+                ui.label(RichText::new(format!("Selected Tor executable: {}", self.tor_executable.as_deref().map(|path| path.display().to_string()).unwrap_or_else(|| "Not found".to_owned()))).size(10.0).color(ui.visuals().weak_text_color()));
+                ui.label("Built-in bridges require a TorProxy-managed Expert Bundle installed from an official HTTPS download or an OpenPGP-verified import. Local unverified imports are not accepted.");
+                if ui.button("Switch to custom bridge mode").clicked() {
+                    self.config.bridge_mode = "custom".to_owned();
+                    self.persist_config();
+                }
+            });
+            return;
+        }
+
+        if self.config.bridge_mode != "custom" {
+            ui.add_space(10.0);
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                ui.heading("Bridge profiles are preserved");
+                ui.label("Your saved Python bridge profiles remain available. Direct mode does not send bridge records to Tor.");
+            });
+            return;
+        }
 
         if self.config.bridge_mode == "builtin" {
             ui.add_space(10.0);
@@ -1754,7 +1798,7 @@ fn socket_port(address: &str) -> Option<u16> {
     address.rsplit(':').next()?.parse().ok()
 }
 
-fn detect_tor_executable() -> Result<PathBuf, String> {
+fn detect_tor_executable(saved_path: Option<&str>) -> Result<PathBuf, String> {
     if let Some(path) = std::env::var_os("TORPROXY_TOR_EXECUTABLE") {
         let path = PathBuf::from(path);
         if path.is_file() {
@@ -1767,6 +1811,59 @@ fn detect_tor_executable() -> Result<PathBuf, String> {
     }
 
     let name = if cfg!(windows) { "tor.exe" } else { "tor" };
+    if let Some(saved) = saved_path.filter(|value| !value.trim().is_empty()) {
+        let saved = PathBuf::from(saved);
+        let candidates = if saved.is_dir() {
+            vec![
+                saved.join("tor").join(name),
+                saved.join(name),
+                saved.join("tor").join("tor"),
+                saved.join("tor").join("tor.exe"),
+            ]
+        } else {
+            vec![saved.clone()]
+        };
+        if let Some(candidate) = candidates.into_iter().find(|path| path.is_file()) {
+            return candidate.canonicalize().map_err(|error| error.to_string());
+        }
+        return Err(format!("The saved Tor path does not contain a usable {name}: {}", saved.display()));
+    }
+
+    // Python TorProxy stores installed Expert Bundles in <data>/bundles.
+    // Reuse that inventory before falling back to PATH.
+    if let Ok(data_root) = user_data_directory() {
+        let bundles = data_root.join("bundles");
+        if let Ok(entries) = std::fs::read_dir(&bundles) {
+            let mut candidates: Vec<PathBuf> = entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.is_dir()
+                        && path.file_name().and_then(|value| value.to_str())
+                            .is_some_and(|value| value.starts_with("tor-expert-bundle-"))
+                        && path.join(".torproxy-verified.json").is_file()
+                })
+                .collect();
+            candidates.sort_by_key(|path| std::cmp::Reverse(path.file_name().map(|name| name.to_os_string())));
+            for bundle in candidates {
+                let executable = bundle.join("tor").join(name);
+                if executable.is_file() {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        if std::fs::metadata(&executable).map(|metadata| metadata.permissions().mode() & 0o111 != 0).unwrap_or(false) {
+                            return executable.canonicalize().map_err(|error| error.to_string());
+                        }
+                    }
+                    #[cfg(windows)]
+                    {
+                        return executable.canonicalize().map_err(|error| error.to_string());
+                    }
+                }
+            }
+        }
+    }
+
     let path_value = std::env::var_os("PATH").ok_or_else(|| {
         "Tor was not found. Set TORPROXY_TOR_EXECUTABLE or add tor to PATH.".to_owned()
     })?;
