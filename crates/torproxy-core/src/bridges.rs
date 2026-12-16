@@ -22,7 +22,10 @@ impl std::error::Error for BridgeParseError {}
 
 pub fn normalize_bridge_record(input: &str) -> Result<String, String> {
     let mut line = input.split_whitespace().collect::<Vec<_>>().join(" ");
-    if line.len() >= 2 && line.starts_with(['"', '\'']) && line.ends_with(['"', '\'']) {
+    if line.len() >= 2
+        && (line.starts_with('"') || line.starts_with('\''))
+        && (line.ends_with('"') || line.ends_with('\''))
+    {
         line = line[1..line.len() - 1].trim().to_owned();
     }
     if line.len() > 2_048 {
@@ -46,10 +49,10 @@ pub fn normalize_bridge_record(input: &str) -> Result<String, String> {
                 .ok_or_else(|| "A transport bridge needs an address and port.".to_owned())?;
             (
                 first.to_ascii_lowercase(),
-                authority.trim_matches(['"', '\'']).to_owned(),
+                authority.trim_matches(|character| character == '"' || character == '\'').to_owned(),
             )
         } else {
-            (String::new(), first.trim_matches(['"', '\'']).to_owned())
+            (String::new(), first.trim_matches(|character| character == '"' || character == '\'').to_owned())
         };
     let mut tail: Vec<String> = fields.map(str::to_owned).collect();
 
@@ -58,7 +61,7 @@ pub fn normalize_bridge_record(input: &str) -> Result<String, String> {
 
     let mut cleaned = Vec::new();
     for token in tail.drain(..) {
-        let candidate = token.trim_matches(['"', '\'']);
+        let candidate = token.trim_matches(|character| character == '"' || character == '\'');
         if parse_authority(candidate).is_ok() {
             if candidate.eq_ignore_ascii_case(&canonical_authority) {
                 continue;
@@ -207,7 +210,7 @@ fn bridge_start_end(line: &str, offset: usize) -> Option<usize> {
     let first = fields.next()?;
     let authority = if SUPPORTED_BRIDGE_TRANSPORTS.contains(
         &first
-            .trim_matches(['"', '\''])
+            .trim_matches(|character| character == '"' || character == '\'')
             .to_ascii_lowercase()
             .as_str(),
     ) {
@@ -215,7 +218,7 @@ fn bridge_start_end(line: &str, offset: usize) -> Option<usize> {
     } else {
         first
     };
-    parse_authority(authority.trim_matches(['"', '\''])).ok()?;
+    parse_authority(authority.trim_matches(|character| character == '"' || character == '\'')).ok()?;
     let relative = line[offset..].find(authority)?;
     Some(offset + relative + authority.len())
 }
