@@ -86,6 +86,8 @@ pub enum TorError {
     InvalidTransportPath(PathBuf),
     #[error("Built-in bridge resolution failed: {0}")]
     BuiltinBridge(String),
+    #[error("Managed Tor bundle verification failed: {0}")]
+    ManagedBundle(String),
     #[error("The blocking bridge verification task failed: {0}")]
     BridgeVerificationTask(String),
     #[error("Could not create a unique Tor configuration file")]
@@ -130,8 +132,9 @@ impl TorProcess {
         if *cancel.borrow() {
             return Err(TorError::Cancelled);
         }
+        let executable_for_verification = config.executable.clone();
         if let Some(preset) = config.builtin_bridge_preset.clone() {
-            let executable = config.executable.clone();
+            let executable = executable_for_verification;
             let resolved = tokio::task::spawn_blocking(move || {
                 crate::load_builtin_bridge(&executable, &preset)
             })
@@ -141,6 +144,13 @@ impl TorProcess {
             config.bridges = resolved.records.clone();
             config.transport_executable = Some(resolved.executable.clone());
             config.builtin_bridge_config = Some(resolved);
+        } else {
+            tokio::task::spawn_blocking(move || {
+                crate::verify_managed_bundle(&executable_for_verification)
+            })
+            .await
+            .map_err(|error| TorError::BridgeVerificationTask(error.to_string()))?
+            .map_err(|error| TorError::ManagedBundle(error.to_string()))?;
         }
         config.validate()?;
 
