@@ -537,7 +537,7 @@ fn validate_transport_filename(raw: &str) -> Result<String, BuiltinBridgeError> 
 
 #[cfg(test)]
 mod tests {
-    use super::load_builtin_bridge;
+    use super::{load_builtin_bridge, verify_managed_bundle, BuiltinBridgeError};
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use serde_json::json;
@@ -682,6 +682,50 @@ mod tests {
         assert_eq!(loaded.records, vec![bridge]);
         let _ = fs::remove_dir_all(tor.parent().unwrap());
         let _ = fs::remove_file(archive);
+    }
+
+    #[test]
+    fn built_in_presets_reject_local_unverified_imports_but_tor_can_use_them() {
+        let plugin_name = if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" };
+        let (tor, archive) = make_bundle(
+            "snowflake-unverified",
+            json!({"snowflake": [format!(
+                "snowflake 192.0.2.3:80 fingerprint={FINGERPRINT} url=https://bridge.example/"
+            )]}),
+            json!({"snowflake": format!(
+                "ClientTransportPlugin snowflake exec ./TorBrowser/Tor/PluggableTransports/{plugin_name}"
+            )}),
+        );
+        let marker_path = tor.parent().unwrap().join(".torproxy-verified.json");
+        let mut marker: serde_json::Value =
+            serde_json::from_slice(&fs::read(&marker_path).unwrap()).unwrap();
+        marker["verification_method"] = serde_json::Value::String("local_unverified".to_owned());
+        fs::write(&marker_path, serde_json::to_vec(&marker).unwrap()).unwrap();
+
+        assert!(matches!(
+            load_builtin_bridge(&tor, "snowflake"),
+            Err(BuiltinBridgeError::UnverifiedBundle)
+        ));
+        assert!(verify_managed_bundle(&tor).is_ok());
+
+        let _ = fs::remove_dir_all(tor.parent().unwrap());
+        let _ = fs::remove_file(archive);
+    }
+
+    #[test]
+    fn external_tor_executable_does_not_require_a_bundle_marker() {
+        let directory = std::env::temp_dir().join(format!(
+            "torproxy-external-tor-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let executable = directory.join(if cfg!(windows) { "tor.exe" } else { "tor" });
+        fs::write(&executable, b"external test executable").unwrap();
+
+        assert!(verify_managed_bundle(&executable).is_ok());
+
+        let _ = fs::remove_dir_all(directory);
     }
 
     #[test]
