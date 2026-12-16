@@ -82,6 +82,8 @@ pub enum TorError {
     MissingProcessId,
     #[error("Tor filesystem path cannot be represented safely in torrc: {0}")]
     InvalidTorrcPath(PathBuf),
+    #[error("The pluggable transport path cannot be passed safely to Tor: {0}")]
+    InvalidTransportPath(PathBuf),
     #[error("Could not create a unique Tor configuration file")]
     TorrcNameExhausted,
     #[error(transparent)]
@@ -418,9 +420,32 @@ fn write_torrc(config: &TorLaunchConfig, data_directory: &Path) -> Result<PathBu
 
     if !config.bridges.is_empty() {
         contents.push_str("UseBridges 1\n");
+        let needs_transport = config.bridges.iter().any(|bridge| {
+            bridge.split_whitespace().next().is_some_and(|name| {
+                matches!(name.to_ascii_lowercase().as_str(), "obfs4" | "snowflake" | "webtunnel" | "meek_lite")
+            })
+        });
+        if needs_transport {
+            let executable = config.transport_executable.as_deref()
+                .ok_or(crate::TorConfigError::MissingTransportExecutable)?;
+            contents.push_str("ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec ");
+            contents.push_str(&transport_exec_path(executable)?);
+            contents.push('\n');
+        }
         for bridge in &config.bridges {
+            let mut fields: Vec<String> = bridge.split_whitespace().map(str::to_owned).collect();
+            let is_webtunnel = fields.first().is_some_and(|name| name.eq_ignore_ascii_case("webtunnel"));
+            if is_webtunnel && config.webtunnel_use_default_tls {
+                fields.retain(|field| !field.to_ascii_lowercase().starts_with("utls="));
+                fields.push("utls=none".to_owned());
+            }
+            if is_webtunnel && !config.webtunnel_sni_imitation.is_empty()
+                && !fields.iter().any(|field| field.to_ascii_lowercase().starts_with("sni-imitation="))
+            {
+                fields.push(format!("sni-imitation={}", config.webtunnel_sni_imitation));
+            }
             contents.push_str("Bridge ");
-            contents.push_str(bridge.trim());
+            contents.push_str(&fields.join(" "));
             contents.push('\n');
         }
     }
@@ -463,6 +488,42 @@ fn write_torrc(config: &TorLaunchConfig, data_directory: &Path) -> Result<PathBu
     }
 
     Err(TorError::TorrcNameExhausted)
+}
+
+fn transport_exec_path(path: &Path) -> Result<String, TorError> {
+    let mut value = path.to_str()
+        .ok_or_else(|| TorError::InvalidTransportPath(path.to_path_buf()))?
+        .to_owned();
+    if value.chars().any(char::is_whitespace) {
+        #[cfg(windows)]
+        {
+            use std::ffi::OsString;
+            use std::os::windows::ffi::{OsStrExt, OsStringExt};
+            unsafe extern "system" {
+                fn GetShortPathNameW(long_path: *const u16, short_path: *mut u16, buffer_length: u32) -> u32;
+            }
+            let input: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+            let mut buffer = vec![0_u16; 32_768];
+            let length = unsafe {
+                GetShortPathNameW(input.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32)
+            };
+            if length == 0 || length >= buffer.len() as u32 {
+                return Err(TorError::InvalidTransportPath(path.to_path_buf()));
+            }
+            buffer.truncate(length as usize);
+            value = PathBuf::from(OsString::from_wide(&buffer))
+                .to_str().ok_or_else(|| TorError::InvalidTransportPath(path.to_path_buf()))?
+                .to_owned();
+        }
+        #[cfg(not(windows))]
+        {
+            return Err(TorError::InvalidTransportPath(path.to_path_buf()));
+        }
+    }
+    if value.contains('"') || value.contains('\n') || value.contains('\r') {
+        return Err(TorError::InvalidTransportPath(path.to_path_buf()));
+    }
+    Ok(value)
 }
 
 fn torrc_quote(path: &Path) -> Result<String, TorError> {
