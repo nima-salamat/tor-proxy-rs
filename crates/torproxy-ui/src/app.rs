@@ -994,7 +994,7 @@ impl TorProxyApp {
                     .color(ui.visuals().weak_text_color()),
             );
             ui.label(
-                RichText::new("v0.1.0")
+                RichText::new("v0.2.0")
                     .size(10.0)
                     .strong()
                     .color(ui.visuals().weak_text_color()),
