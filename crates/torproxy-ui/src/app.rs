@@ -295,6 +295,7 @@ impl TorProxyApp {
     }
 
     fn persist_config(&mut self) -> bool {
+        let previous_profiles = self.config.bridge_profiles.clone();
         self.config.sync_active_bridge_profile();
         let Some(store) = self.config_store.as_ref() else {
             self.config_storage_error = Some(
@@ -308,6 +309,7 @@ impl TorProxyApp {
                 true
             }
             Err(error) => {
+                self.config.bridge_profiles = previous_profiles;
                 self.config_storage_error = Some(error.to_string());
                 false
             }
@@ -315,10 +317,15 @@ impl TorProxyApp {
     }
 
     fn select_bridge_transport(&mut self, transport: &str) {
+        let previous = self.config.clone();
         match self.config.set_bridge_transport(transport) {
             Ok(()) => {
-                self.bridge_error = None;
-                self.persist_config();
+                if self.persist_config() {
+                    self.bridge_error = None;
+                } else {
+                    self.config = previous;
+                    self.bridge_error = self.config_storage_error.clone();
+                }
             }
             Err(error) => self.bridge_error = Some(error.to_string()),
         }
@@ -368,6 +375,9 @@ impl TorProxyApp {
             }
         }
 
+        let previous_config = self.config.clone();
+        let previous_input = self.bridge_input.clone();
+        let previous_editing = self.bridge_editing;
         let inferred = parse_bridge_text(&existing.join("\n"))
             .map(|records| infer_bridge_transport(&records))
             .unwrap_or_else(|_| self.config.bridge_transport.clone());
@@ -377,10 +387,14 @@ impl TorProxyApp {
         self.config.bridge_transport = inferred;
         self.config.bridges = existing.join("\n");
         self.config.bridge_mode = "custom".to_owned();
-        self.bridge_input.clear();
-        self.bridge_editing = None;
-        self.bridge_error = None;
-        if !self.persist_config() {
+        if self.persist_config() {
+            self.bridge_input.clear();
+            self.bridge_editing = None;
+            self.bridge_error = None;
+        } else {
+            self.config = previous_config;
+            self.bridge_input = previous_input;
+            self.bridge_editing = previous_editing;
             self.bridge_error = self.config_storage_error.clone();
         }
     }
@@ -397,6 +411,9 @@ impl TorProxyApp {
         if index >= records.len() {
             return;
         }
+        let previous_config = self.config.clone();
+        let previous_input = self.bridge_input.clone();
+        let previous_editing = self.bridge_editing;
         records.remove(index);
         self.config.bridges = records.join("\n");
         self.config.sync_active_bridge_profile();
@@ -405,6 +422,9 @@ impl TorProxyApp {
             self.bridge_input.clear();
         }
         if !self.persist_config() {
+            self.config = previous_config;
+            self.bridge_input = previous_input;
+            self.bridge_editing = previous_editing;
             self.bridge_error = self.config_storage_error.clone();
         }
     }
@@ -454,14 +474,19 @@ impl TorProxyApp {
                     ui.selectable_value(&mut selected, "builtin:meek".to_owned(), "Built-in Meek");
                 });
             if selected != current {
+                let previous = self.config.clone();
                 if let Some(preset) = selected.strip_prefix("builtin:") {
                     self.config.bridge_mode = "builtin".to_owned();
                     self.config.builtin_bridge = preset.to_owned();
                 } else {
                     self.config.bridge_mode = selected;
                 }
-                self.bridge_error = None;
-                self.persist_config();
+                if self.persist_config() {
+                    self.bridge_error = None;
+                } else {
+                    self.config = previous;
+                    self.bridge_error = self.config_storage_error.clone();
+                }
             }
             ui.add_space(5.0);
             ui.label(
@@ -715,9 +740,11 @@ impl TorProxyApp {
         if webtunnel_changed {
             match torproxy_core::bridges::normalize_sni_hostname(&sni) {
                 Ok(normalized) => {
+                    let previous = self.config.clone();
                     self.config.webtunnel_sni_imitation = normalized;
                     self.config.webtunnel_use_default_tls = default_tls;
                     if !self.persist_config() {
+                        self.config = previous;
                         self.bridge_error = self.config_storage_error.clone();
                     }
                 }
