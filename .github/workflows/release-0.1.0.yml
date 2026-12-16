@@ -13,11 +13,41 @@ permissions:
 
 concurrency:
   group: release-v0.1.0
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
+  prepare:
+    name: Generate and pin Cargo.lock
+    runs-on: ubuntu-latest
+    outputs:
+      source_sha: ${{ steps.commit.outputs.sha }}
+    steps:
+      - name: Checkout release branch
+        uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Generate dependency lockfile
+        run: cargo generate-lockfile
+
+      - name: Commit lockfile to release branch
+        id: commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock
+          if ! git diff --cached --quiet; then
+            git commit -m "build: pin Rust dependencies for v0.1.0 [skip ci]"
+            git push origin HEAD:refs/heads/release/v0.1.0
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.platform }})
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -28,8 +58,10 @@ jobs:
             os: ubuntu-22.04
     runs-on: ${{ matrix.os }}
     steps:
-      - name: Checkout
+      - name: Checkout pinned source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
 
       - name: Install Linux GUI build dependencies
         if: runner.os == 'Linux'
@@ -105,11 +137,13 @@ jobs:
 
   publish:
     name: Publish GitHub pre-release
-    needs: build
+    needs: [prepare, build]
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout release notes
+      - name: Checkout pinned release notes
         uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
 
       - name: Download platform packages
         uses: actions/download-artifact@v4
@@ -128,7 +162,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v0.1.0
-          target_commitish: ${{ github.sha }}
+          target_commitish: ${{ needs.prepare.outputs.source_sha }}
           name: TorProxy RS v0.1.0
           body_path: RELEASE_NOTES_0.1.0.md
           prerelease: true
