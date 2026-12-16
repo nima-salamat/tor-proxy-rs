@@ -84,6 +84,10 @@ pub enum TorError {
     InvalidTorrcPath(PathBuf),
     #[error("The pluggable transport path cannot be passed safely to Tor: {0}")]
     InvalidTransportPath(PathBuf),
+    #[error("Built-in bridge resolution failed: {0}")]
+    BuiltinBridge(String),
+    #[error("The blocking bridge verification task failed: {0}")]
+    BridgeVerificationTask(String),
     #[error("Could not create a unique Tor configuration file")]
     TorrcNameExhausted,
     #[error(transparent)]
@@ -120,11 +124,23 @@ impl TorProcess {
     /// terminates and reaps only the child spawned by this call before the
     /// DataDirectory lock is released.
     pub async fn start_with_cancel(
-        config: TorLaunchConfig,
+        mut config: TorLaunchConfig,
         mut cancel: watch::Receiver<bool>,
     ) -> Result<Self, TorError> {
         if *cancel.borrow() {
             return Err(TorError::Cancelled);
+        }
+        if let Some(preset) = config.builtin_bridge_preset.clone() {
+            let executable = config.executable.clone();
+            let resolved = tokio::task::spawn_blocking(move || {
+                crate::load_builtin_bridge(&executable, &preset)
+            })
+            .await
+            .map_err(|error| TorError::BridgeVerificationTask(error.to_string()))?
+            .map_err(|error| TorError::BuiltinBridge(error.to_string()))?;
+            config.bridges = resolved.records.clone();
+            config.transport_executable = Some(resolved.executable.clone());
+            config.builtin_bridge_config = Some(resolved);
         }
         config.validate()?;
 
@@ -478,9 +494,21 @@ fn write_torrc(config: &TorLaunchConfig, data_directory: &Path) -> Result<PathBu
                 .transport_executable
                 .as_deref()
                 .ok_or(crate::TorConfigError::MissingTransportExecutable)?;
-            contents.push_str("ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec ");
-            contents.push_str(&transport_exec_path(executable)?);
-            contents.push('\n');
+            if let Some(builtin) = config.builtin_bridge_config.as_ref() {
+                contents.push_str("ClientTransportPlugin ");
+                contents.push_str(&builtin.protocols);
+                contents.push_str(" exec ");
+                contents.push_str(&transport_exec_path(executable)?);
+                for argument in &builtin.arguments {
+                    contents.push(' ');
+                    contents.push_str(argument);
+                }
+                contents.push('\n');
+            } else {
+                contents.push_str("ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec ");
+                contents.push_str(&transport_exec_path(executable)?);
+                contents.push('\n');
+            }
         }
         for bridge in &config.bridges {
             let mut fields: Vec<String> = bridge.split_whitespace().map(str::to_owned).collect();
