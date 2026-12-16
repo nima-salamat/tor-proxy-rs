@@ -48,6 +48,7 @@ pub struct AppConfig {
     pub primary_tor_instances: u8,
     pub listener_overrides: ListenerOverrides,
     pub bridge_mode: String,
+    pub builtin_bridge: String,
     pub bridge_transport: String,
     pub bridges: String,
     pub bridge_profiles: BTreeMap<String, String>,
@@ -69,6 +70,7 @@ impl Default for AppConfig {
             primary_tor_instances: 1,
             listener_overrides: ListenerOverrides::default(),
             bridge_mode: "direct".to_owned(),
+            builtin_bridge: "snowflake".to_owned(),
             bridge_transport: "direct".to_owned(),
             bridges: String::new(),
             bridge_profiles,
@@ -109,6 +111,9 @@ impl AppConfig {
         if !matches!(self.bridge_mode.as_str(), "direct" | "custom" | "builtin") {
             return Err(ConfigError::InvalidBridgeMode(self.bridge_mode.clone()));
         }
+        if !matches!(self.builtin_bridge.as_str(), "snowflake" | "meek") {
+            return Err(ConfigError::InvalidBuiltinBridge(self.builtin_bridge.clone()));
+        }
         if !BRIDGE_PROFILES.contains(&self.bridge_transport.as_str()) {
             return Err(ConfigError::InvalidBridgeTransport(
                 self.bridge_transport.clone(),
@@ -116,6 +121,14 @@ impl AppConfig {
         }
         if self.bridges.len() > 65_536 {
             return Err(ConfigError::BridgeTextTooLarge);
+        }
+        for (transport, profile) in &self.bridge_profiles {
+            if !BRIDGE_PROFILES.contains(&transport.as_str()) {
+                return Err(ConfigError::InvalidBridgeTransport(transport.clone()));
+            }
+            if profile.len() > 65_536 {
+                return Err(ConfigError::BridgeTextTooLarge);
+            }
         }
         if self.webtunnel_sni_imitation.len() > 253 {
             return Err(ConfigError::InvalidSni);
@@ -156,6 +169,8 @@ pub enum ConfigError {
     InvalidBridgeMode(String),
     #[error("unsupported bridge transport profile '{0}'")]
     InvalidBridgeTransport(String),
+    #[error("unsupported built-in bridge preset '{0}'")]
+    InvalidBuiltinBridge(String),
     #[error("bridge list is larger than 65,536 characters")]
     BridgeTextTooLarge,
     #[error("invalid bridge records: {0}")]
@@ -372,41 +387,96 @@ impl SharedConfigStore {
             .and_then(Value::as_str)
             .map(str::to_owned)
             .unwrap_or_else(|| if legacy_bridge { "custom" } else { "direct" }.to_owned());
-        config.bridge_transport = raw
-            .get("bridge_transport")
+        config.builtin_bridge = raw
+            .get("builtin_bridge")
             .and_then(Value::as_str)
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                parse_bridge_text(saved_bridges)
-                    .map(|records| infer_bridge_transport(&records))
-                    .unwrap_or_else(|_| "mixed".to_owned())
+            .unwrap_or("snowflake")
+            .to_owned();
+
+        config.bridge_transport = match raw.get("bridge_transport").and_then(Value::as_str) {
+            Some(transport) if BRIDGE_PROFILES.contains(&transport) => transport.to_owned(),
+            Some(transport) => {
+                return Err(ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: format!("unsupported bridge transport profile '{transport}'"),
+                });
+            }
+            None => parse_bridge_text(saved_bridges)
+                .map(|records| infer_bridge_transport(&records))
+                .unwrap_or_else(|_| "mixed".to_owned()),
+        };
+
+        if raw.contains_key("bridge_profiles")
+            && !raw.get("bridge_profiles").is_some_and(Value::is_object)
+        {
+            return Err(ConfigStoreError::Invalid {
+                path: self.path.clone(),
+                reason: "bridge_profiles must be a JSON object".to_owned(),
             });
-        if !BRIDGE_PROFILES.contains(&config.bridge_transport.as_str()) {
-            config.bridge_transport = "mixed".to_owned();
         }
         if let Some(profiles) = raw.get("bridge_profiles").and_then(Value::as_object) {
             for (transport, value) in profiles {
-                if BRIDGE_PROFILES.contains(&transport.as_str())
-                    && let Some(text) = value.as_str()
-                {
-                    config
-                        .bridge_profiles
-                        .insert(transport.clone(), text.to_owned());
+                if !BRIDGE_PROFILES.contains(&transport.as_str()) {
+                    return Err(ConfigStoreError::Invalid {
+                        path: self.path.clone(),
+                        reason: format!("unsupported bridge profile '{transport}'"),
+                    });
                 }
+                let text = value.as_str().ok_or_else(|| ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: format!("bridge_profiles.{transport} must be a string"),
+                })?;
+                if text.len() > 65_536 {
+                    return Err(ConfigStoreError::Invalid {
+                        path: self.path.clone(),
+                        reason: format!("bridge_profiles.{transport} is too large"),
+                    });
+                }
+                config.bridge_profiles.insert(transport.clone(), text.to_owned());
             }
         }
-        // The Python bridges field is the live Tor startup list and remains authoritative.
+
+        // Match Python Config._prepare_bridge_profiles: the legacy bridges field
+        // is the live startup list. Only migrate from a profile if the bridges
+        // key itself was absent in the source JSON.
         config.bridges = saved_bridges.to_owned();
-        if config.bridges.is_empty() {
+        if !raw.contains_key("bridges") {
             config.bridges = config
                 .bridge_profiles
                 .get(&config.bridge_transport)
                 .cloned()
                 .unwrap_or_default();
         }
-        config
-            .bridge_profiles
-            .insert(config.bridge_transport.clone(), config.bridges.clone());
+        if !raw.contains_key("bridge_profiles") || !saved_bridges.is_empty() {
+            config.bridge_profiles.insert(
+                config.bridge_transport.clone(),
+                config.bridges.clone(),
+            );
+        }
+
+        // Older Python config files stored an enabled Snowflake/Meek selection
+        // as an empty custom profile. Migrate that state to the actual verified
+        // bundle preset instead of leaving the user with an unusable empty list.
+        if config.bridge_mode == "custom"
+            && legacy_bridge
+            && config.bridges.trim().is_empty()
+            && config
+                .bridge_profiles
+                .get(&config.bridge_transport)
+                .is_none_or(|profile| profile.trim().is_empty())
+        {
+            match config.bridge_transport.as_str() {
+                "snowflake" => {
+                    config.bridge_mode = "builtin".to_owned();
+                    config.builtin_bridge = "snowflake".to_owned();
+                }
+                "meek_lite" => {
+                    config.bridge_mode = "builtin".to_owned();
+                    config.builtin_bridge = "meek".to_owned();
+                }
+                _ => {}
+            }
+        }
         config.webtunnel_sni_imitation = raw
             .get("webtunnel_sni_imitation")
             .and_then(Value::as_str)
@@ -476,6 +546,10 @@ impl SharedConfigStore {
         raw.insert(
             "bridge_mode".to_owned(),
             Value::from(config.bridge_mode.as_str()),
+        );
+        raw.insert(
+            "builtin_bridge".to_owned(),
+            Value::from(config.builtin_bridge.as_str()),
         );
         raw.insert(
             "bridge".to_owned(),
