@@ -1,0 +1,61 @@
+name: Publish TorProxy RS v0.1.0 from verified artifacts
+
+on:
+  push:
+    branches:
+      - "publish/v0.1.0"
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    name: Publish verified Windows and Linux packages
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release source
+        uses: actions/checkout@v4
+        with:
+          ref: f85e378a7a62fd5376dbf67afddb0cb0acaabbf6
+
+      - name: Download artifacts from successful platform builds
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: nima-salamat/tor-proxy-rs
+          run-id: 49691699646
+          pattern: TorProxy-RS-v0.1.0-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify expected package files
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s dist/TorProxy-RS-v0.1.0-windows-x86_64.zip
+          test -s dist/TorProxy-RS-v0.1.0-linux-x86_64.tar.gz
+          ls -lh dist/
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum TorProxy-RS-v0.1.0-* > SHA256SUMS.txt
+
+      - name: Publish GitHub pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.1.0
+          target_commitish: f85e378a7a62fd5376dbf67afddb0cb0acaabbf6
+          name: TorProxy RS v0.1.0
+          body_path: RELEASE_NOTES_0.1.0.md
+          prerelease: true
+          draft: false
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/TorProxy-RS-v0.1.0-windows-x86_64.zip
+            dist/TorProxy-RS-v0.1.0-linux-x86_64.tar.gz
+            dist/SHA256SUMS.txt
