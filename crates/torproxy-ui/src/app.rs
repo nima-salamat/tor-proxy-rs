@@ -158,9 +158,8 @@ impl TorProxyApp {
         };
 
         let Some(data_root) = application_data_directory() else {
-            self.action_error = Some(
-                "Could not determine a per-user application data directory.".to_owned(),
-            );
+            self.action_error =
+                Some("Could not determine a per-user application data directory.".to_owned());
             return;
         };
 
@@ -173,7 +172,8 @@ impl TorProxyApp {
                 return;
             };
             let Some(control_port) = socks_port.checked_add(1) else {
-                self.action_error = Some("Tor worker ControlPort allocation overflowed.".to_owned());
+                self.action_error =
+                    Some("Tor worker ControlPort allocation overflowed.".to_owned());
                 return;
             };
             let data_directory = data_root
@@ -242,9 +242,9 @@ impl TorProxyApp {
             RuntimeState::Stopped => ConnectionState::Stopped,
             RuntimeState::Starting => ConnectionState::Starting,
             RuntimeState::Stopping => ConnectionState::Stopping,
-            RuntimeState::BootstrappedUnverified { .. } => {
-                ConnectionState::Ready { tor_verified: false }
-            }
+            RuntimeState::BootstrappedUnverified { .. } => ConnectionState::Ready {
+                tor_verified: false,
+            },
             RuntimeState::Ready { .. } => ConnectionState::Ready { tor_verified: true },
             RuntimeState::Failed { reason } => ConnectionState::Failed {
                 message: reason.clone(),
@@ -274,8 +274,12 @@ impl TorProxyApp {
             _ => {}
         }
         endpoints.socks_port = match &self.runtime_snapshot.state {
-            RuntimeState::BootstrappedUnverified { gateway_address, .. }
-            | RuntimeState::Ready { gateway_address, .. } => socket_port(gateway_address),
+            RuntimeState::BootstrappedUnverified {
+                gateway_address, ..
+            }
+            | RuntimeState::Ready {
+                gateway_address, ..
+            } => socket_port(gateway_address),
             _ => endpoints.socks_port,
         };
         self.snapshot.endpoints = endpoints;
@@ -316,12 +320,20 @@ impl TorProxyApp {
             RuntimeState::Stopped => self.tor_executable_error.clone().unwrap_or_else(|| {
                 "Tor is stopped. Connect starts the configured worker pool.".to_owned()
             }),
-            RuntimeState::Starting => "Starting the owned Tor worker pool and checking ControlPort readiness.".to_owned(),
-            RuntimeState::Stopping => "Closing dependent proxy listeners before Tor workers.".to_owned(),
+            RuntimeState::Starting => {
+                "Starting the owned Tor worker pool and checking ControlPort readiness.".to_owned()
+            }
+            RuntimeState::Stopping => {
+                "Closing dependent proxy listeners before Tor workers.".to_owned()
+            }
             RuntimeState::BootstrappedUnverified { worker_count, .. } => format!(
                 "{worker_count} Tor worker(s) bootstrapped. Independent Tor egress verification is running."
             ),
-            RuntimeState::Ready { worker_count, exit_ip, .. } => format!(
+            RuntimeState::Ready {
+                worker_count,
+                exit_ip,
+                ..
+            } => format!(
                 "{worker_count} Tor worker(s) are active. Verified exit address: {exit_ip}."
             ),
             RuntimeState::Failed { reason } => reason.clone(),
@@ -612,7 +624,11 @@ impl TorProxyApp {
                             .color(ui.visuals().weak_text_color()),
                     );
                     if let Some(error) = &self.action_error {
-                        ui.label(RichText::new(error).size(10.0).color(Color32::from_rgb(238, 106, 112)));
+                        ui.label(
+                            RichText::new(error)
+                                .size(10.0)
+                                .color(Color32::from_rgb(238, 106, 112)),
+                        );
                     }
                     if self.action_pending {
                         ui.label(
@@ -924,7 +940,9 @@ impl TorProxyApp {
 impl eframe::App for TorProxyApp {
     fn ui(&mut self, root_ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.sync_runtime_snapshot();
-        root_ui.ctx().request_repaint_after(Duration::from_millis(250));
+        root_ui
+            .ctx()
+            .request_repaint_after(Duration::from_millis(250));
 
         egui::Panel::left("primary_navigation")
             .resizable(false)
