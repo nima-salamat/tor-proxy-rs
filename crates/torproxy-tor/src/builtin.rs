@@ -12,6 +12,8 @@ use thiserror::Error;
 const MAX_BUNDLE_BYTES: u64 = 300 * 1024 * 1024;
 const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 const MAX_TRANSPORT_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ARCHIVE_EXPANDED_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_ARCHIVE_ENTRIES: usize = 100_000;
 const PT_CONFIG: &str = "tor/pluggable_transports/pt_config.json";
 const TORRC_DEFAULTS: &str = "data/torrc-defaults";
 
@@ -357,15 +359,25 @@ fn read_archive_member(
     let file = File::open(archive_path)?;
     let mut archive = Archive::new(GzDecoder::new(file));
     let mut matched: Option<Vec<u8>> = None;
+    let mut expanded_bytes = 0_u64;
+    let mut entry_count = 0_usize;
     for entry in archive.entries()? {
         let mut entry = entry?;
+        entry_count = entry_count.saturating_add(1);
+        if entry_count > MAX_ARCHIVE_ENTRIES {
+            return Err(BuiltinBridgeError::InvalidArchive);
+        }
+        let entry_size = entry.size();
+        expanded_bytes = expanded_bytes
+            .checked_add(entry_size)
+            .filter(|total| *total <= MAX_ARCHIVE_EXPANDED_BYTES)
+            .ok_or(BuiltinBridgeError::InvalidArchive)?;
         let path = entry.path()?;
         let path = path.to_string_lossy().replace('\\', "/");
         let path = path.trim_start_matches("./");
         if path != wanted {
             continue;
         }
-        let entry_size = entry.size();
         if matched.is_some()
             || !entry.header().entry_type().is_file()
             || entry_size == 0
