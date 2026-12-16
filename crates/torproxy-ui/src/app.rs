@@ -171,7 +171,7 @@ impl TorProxyApp {
                 self.action_error = Some("Tor worker SOCKS port allocation overflowed.".to_owned());
                 return;
             };
-            let Some(control_port) = socks_port.checked_add(1) else {
+            let Some(control_port) = 54_123_u16.checked_add(worker_index) else {
                 self.action_error =
                     Some("Tor worker ControlPort allocation overflowed.".to_owned());
                 return;
@@ -326,9 +326,16 @@ impl TorProxyApp {
             RuntimeState::Stopping => {
                 "Closing dependent proxy listeners before Tor workers.".to_owned()
             }
-            RuntimeState::BootstrappedUnverified { worker_count, .. } => format!(
-                "{worker_count} Tor worker(s) bootstrapped. Independent Tor egress verification is running."
-            ),
+            RuntimeState::BootstrappedUnverified { worker_count, .. } => {
+                match self.runtime_snapshot.verification_error.as_deref() {
+                    Some(error) => format!(
+                        "{worker_count} Tor worker(s) bootstrapped, but Tor egress verification failed: {error}"
+                    ),
+                    None => format!(
+                        "{worker_count} Tor worker(s) bootstrapped. Independent Tor egress verification is running."
+                    ),
+                }
+            },
             RuntimeState::Ready {
                 worker_count,
                 exit_ip,
@@ -533,11 +540,29 @@ impl TorProxyApp {
                     "Process and ControlPort status",
                 );
                 ui.add_space(8.0);
+                let (verification_status, verification_detail) =
+                    match &self.runtime_snapshot.state {
+                        RuntimeState::Ready { exit_ip, .. } => (
+                            "Verified",
+                            format!("Tor exit address: {exit_ip}"),
+                        ),
+                        RuntimeState::BootstrappedUnverified { .. } => {
+                            match self.runtime_snapshot.verification_error.as_deref() {
+                                Some(error) => ("Failed", format!("Egress verification failed: {error}")),
+                                None => (
+                                    "Checking",
+                                    "Independent Tor egress check is in progress".to_owned(),
+                                ),
+                            }
+                        }
+                        RuntimeState::Failed { reason } => ("Failed", reason.clone()),
+                        _ => ("Inactive", "No Tor egress verification is active".to_owned()),
+                    };
                 runtime_metric_card(
                     ui,
                     "NETWORK VERIFICATION",
-                    "Not verified",
-                    "Independent Tor egress check is pending",
+                    verification_status,
+                    &verification_detail,
                 );
             });
         });
@@ -1297,6 +1322,4 @@ impl Drop for TorProxyApp {
     }
 }
 
-fn yes_no(value: bool) -> &'static str {
-    if value { "On" } else { "Off" }
-}
+
