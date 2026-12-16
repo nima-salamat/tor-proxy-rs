@@ -11,8 +11,14 @@ use thiserror::Error;
 use crate::bridges::{infer_bridge_transport, parse_bridge_text};
 
 const CURRENT_SCHEMA_VERSION: u32 = 10;
-const BRIDGE_PROFILES: [&str; 6] =
-    ["direct", "obfs4", "snowflake", "webtunnel", "meek_lite", "mixed"];
+const BRIDGE_PROFILES: [&str; 6] = [
+    "direct",
+    "obfs4",
+    "snowflake",
+    "webtunnel",
+    "meek_lite",
+    "mixed",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -75,7 +81,9 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn validate(&self) -> Result<(), ConfigError> {
         if !(1..=4).contains(&self.primary_tor_instances) {
-            return Err(ConfigError::InvalidPrimaryInstanceCount(self.primary_tor_instances));
+            return Err(ConfigError::InvalidPrimaryInstanceCount(
+                self.primary_tor_instances,
+            ));
         }
         let ports = [
             ("SOCKS", self.listener_overrides.socks),
@@ -89,7 +97,9 @@ impl AppConfig {
             }
         }
         for (index, (left_name, left_port)) in ports.iter().enumerate() {
-            let Some(left_port) = *left_port else { continue };
+            let Some(left_port) = *left_port else {
+                continue;
+            };
             for (right_name, right_port) in ports.iter().skip(index + 1) {
                 if *right_port == Some(left_port) {
                     return Err(ConfigError::DuplicatePort(left_port, left_name, right_name));
@@ -100,7 +110,9 @@ impl AppConfig {
             return Err(ConfigError::InvalidBridgeMode(self.bridge_mode.clone()));
         }
         if !BRIDGE_PROFILES.contains(&self.bridge_transport.as_str()) {
-            return Err(ConfigError::InvalidBridgeTransport(self.bridge_transport.clone()));
+            return Err(ConfigError::InvalidBridgeTransport(
+                self.bridge_transport.clone(),
+            ));
         }
         if self.bridges.len() > 65_536 {
             return Err(ConfigError::BridgeTextTooLarge);
@@ -115,14 +127,20 @@ impl AppConfig {
         if !BRIDGE_PROFILES.contains(&transport) {
             return Err(ConfigError::InvalidBridgeTransport(transport.to_owned()));
         }
-        self.bridge_profiles.insert(self.bridge_transport.clone(), self.bridges.clone());
+        self.bridge_profiles
+            .insert(self.bridge_transport.clone(), self.bridges.clone());
         self.bridge_transport = transport.to_owned();
-        self.bridges = self.bridge_profiles.get(transport).cloned().unwrap_or_default();
+        self.bridges = self
+            .bridge_profiles
+            .get(transport)
+            .cloned()
+            .unwrap_or_default();
         Ok(())
     }
 
     pub fn sync_active_bridge_profile(&mut self) {
-        self.bridge_profiles.insert(self.bridge_transport.clone(), self.bridges.clone());
+        self.bridge_profiles
+            .insert(self.bridge_transport.clone(), self.bridges.clone());
     }
 }
 
@@ -151,31 +169,50 @@ pub enum ConfigStoreError {
     #[error("could not locate the per-user {0} directory")]
     MissingUserDirectory(&'static str),
     #[error("could not read shared TorProxy configuration at {path}: {source}")]
-    Read { path: PathBuf, #[source] source: std::io::Error },
+    Read {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
     #[error("shared TorProxy configuration at {path} is not valid JSON: {source}")]
-    Json { path: PathBuf, #[source] source: serde_json::Error },
+    Json {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
     #[error("shared TorProxy configuration at {path} is invalid: {reason}")]
     Invalid { path: PathBuf, reason: String },
     #[error("could not persist shared TorProxy configuration at {path}: {source}")]
-    Write { path: PathBuf, #[source] source: std::io::Error },
+    Write {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 pub fn user_config_directory() -> Result<PathBuf, ConfigStoreError> {
     #[cfg(windows)]
     {
-        let root = std::env::var_os("APPDATA").map(PathBuf::from)
+        let root = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
             .or_else(|| home_directory().map(|home| home.join("AppData").join("Roaming")))
             .ok_or(ConfigStoreError::MissingUserDirectory("configuration"))?;
         Ok(root.join("TorProxy"))
     }
     #[cfg(target_os = "macos")]
     {
-        let root = home_directory().ok_or(ConfigStoreError::MissingUserDirectory("configuration"))?;
-        Ok(root.join("Library").join("Application Support").join("TorProxy").join("Config"))
+        let root =
+            home_directory().ok_or(ConfigStoreError::MissingUserDirectory("configuration"))?;
+        Ok(root
+            .join("Library")
+            .join("Application Support")
+            .join("TorProxy")
+            .join("Config"))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let root = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
+        let root = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
             .or_else(|| home_directory().map(|home| home.join(".config")))
             .ok_or(ConfigStoreError::MissingUserDirectory("configuration"))?;
         Ok(root.join("torproxy"))
@@ -185,7 +222,8 @@ pub fn user_config_directory() -> Result<PathBuf, ConfigStoreError> {
 pub fn user_data_directory() -> Result<PathBuf, ConfigStoreError> {
     #[cfg(windows)]
     {
-        let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+        let root = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
             .or_else(|| home_directory().map(|home| home.join("AppData").join("Local")))
             .ok_or(ConfigStoreError::MissingUserDirectory("data"))?;
         Ok(root.join("TorProxy"))
@@ -193,11 +231,15 @@ pub fn user_data_directory() -> Result<PathBuf, ConfigStoreError> {
     #[cfg(target_os = "macos")]
     {
         let root = home_directory().ok_or(ConfigStoreError::MissingUserDirectory("data"))?;
-        Ok(root.join("Library").join("Application Support").join("TorProxy"))
+        Ok(root
+            .join("Library")
+            .join("Application Support")
+            .join("TorProxy"))
     }
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let root = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from)
+        let root = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
             .or_else(|| home_directory().map(|home| home.join(".local").join("share")))
             .ok_or(ConfigStoreError::MissingUserDirectory("data"))?;
         Ok(root.join("torproxy"))
@@ -207,7 +249,8 @@ pub fn user_data_directory() -> Result<PathBuf, ConfigStoreError> {
 fn home_directory() -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        std::env::var_os("USERPROFILE").map(PathBuf::from)
+        std::env::var_os("USERPROFILE")
+            .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
     }
     #[cfg(not(windows))]
@@ -222,10 +265,22 @@ fn atomic_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
     const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
     const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
     unsafe extern "system" {
-        fn MoveFileExW(existing_file_name: *const u16, new_file_name: *const u16, flags: u32) -> i32;
+        fn MoveFileExW(
+            existing_file_name: *const u16,
+            new_file_name: *const u16,
+            flags: u32,
+        ) -> i32;
     }
-    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
-    let destination_wide: Vec<u16> = destination.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let source_wide: Vec<u16> = source
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let destination_wide: Vec<u16> = destination
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
     let result = unsafe {
         MoveFileExW(
             source_wide.as_ptr(),
@@ -254,14 +309,18 @@ pub struct SharedConfigStore {
 
 impl SharedConfigStore {
     pub fn open_default() -> Result<Self, ConfigStoreError> {
-        Ok(Self { path: user_config_directory()?.join("config.json") })
+        Ok(Self {
+            path: user_config_directory()?.join("config.json"),
+        })
     }
 
     pub fn at(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
     }
 
-    pub fn path(&self) -> &Path { &self.path }
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
 
     pub fn load(&self) -> Result<AppConfig, ConfigStoreError> {
         if !self.path.exists() {
@@ -271,30 +330,53 @@ impl SharedConfigStore {
         }
         let raw = self.read_object()?;
         let mut config = AppConfig::default();
-        config.schema_version = raw.get("schema_version").and_then(Value::as_u64)
+        config.schema_version = raw
+            .get("schema_version")
+            .and_then(Value::as_u64)
             .and_then(|value| u32::try_from(value).ok())
-            .unwrap_or(CURRENT_SCHEMA_VERSION).max(CURRENT_SCHEMA_VERSION);
-        config.theme = match raw.get("theme_preference").and_then(Value::as_str)
-            .or_else(|| raw.get("mode").and_then(Value::as_str)) {
+            .unwrap_or(CURRENT_SCHEMA_VERSION)
+            .max(CURRENT_SCHEMA_VERSION);
+        config.theme = match raw
+            .get("theme_preference")
+            .and_then(Value::as_str)
+            .or_else(|| raw.get("mode").and_then(Value::as_str))
+        {
             Some("light") => ThemeMode::Light,
             Some("system") => ThemeMode::System,
             _ => ThemeMode::Dark,
         };
-        config.manage_system_proxy_automatically = raw.get("system_proxy_auto")
-            .and_then(Value::as_bool).unwrap_or(true);
-        config.http_proxy_enabled = raw.get("http_proxy_enabled")
-            .and_then(Value::as_bool).unwrap_or(true);
-        config.primary_tor_instances = raw.get("primary_tor_instances")
-            .and_then(Value::as_u64).and_then(|value| u8::try_from(value).ok())
-            .filter(|value| (1..=4).contains(value)).unwrap_or(1);
+        config.manage_system_proxy_automatically = raw
+            .get("system_proxy_auto")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        config.http_proxy_enabled = raw
+            .get("http_proxy_enabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        config.primary_tor_instances = raw
+            .get("primary_tor_instances")
+            .and_then(Value::as_u64)
+            .and_then(|value| u8::try_from(value).ok())
+            .filter(|value| (1..=4).contains(value))
+            .unwrap_or(1);
 
-        let saved_bridges = raw.get("bridges").and_then(Value::as_str).unwrap_or_default();
+        let saved_bridges = raw
+            .get("bridges")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         let legacy_bridge = raw.get("bridge").and_then(Value::as_bool).unwrap_or(false);
-        config.bridge_mode = raw.get("bridge_mode").and_then(Value::as_str).map(str::to_owned)
+        config.bridge_mode = raw
+            .get("bridge_mode")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
             .unwrap_or_else(|| if legacy_bridge { "custom" } else { "direct" }.to_owned());
-        config.bridge_transport = raw.get("bridge_transport").and_then(Value::as_str)
-            .map(str::to_owned).unwrap_or_else(|| {
-                parse_bridge_text(saved_bridges).map(|records| infer_bridge_transport(&records))
+        config.bridge_transport = raw
+            .get("bridge_transport")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                parse_bridge_text(saved_bridges)
+                    .map(|records| infer_bridge_transport(&records))
                     .unwrap_or_else(|_| "mixed".to_owned())
             });
         if !BRIDGE_PROFILES.contains(&config.bridge_transport.as_str()) {
@@ -304,7 +386,9 @@ impl SharedConfigStore {
             for (transport, value) in profiles {
                 if BRIDGE_PROFILES.contains(&transport.as_str()) {
                     if let Some(text) = value.as_str() {
-                        config.bridge_profiles.insert(transport.clone(), text.to_owned());
+                        config
+                            .bridge_profiles
+                            .insert(transport.clone(), text.to_owned());
                     }
                 }
             }
@@ -312,72 +396,160 @@ impl SharedConfigStore {
         // The Python bridges field is the live Tor startup list and remains authoritative.
         config.bridges = saved_bridges.to_owned();
         if config.bridges.is_empty() {
-            config.bridges = config.bridge_profiles.get(&config.bridge_transport)
-                .cloned().unwrap_or_default();
+            config.bridges = config
+                .bridge_profiles
+                .get(&config.bridge_transport)
+                .cloned()
+                .unwrap_or_default();
         }
-        config.bridge_profiles.insert(config.bridge_transport.clone(), config.bridges.clone());
-        config.webtunnel_sni_imitation = raw.get("webtunnel_sni_imitation")
-            .and_then(Value::as_str).unwrap_or_default().to_owned();
-        config.webtunnel_use_default_tls = raw.get("webtunnel_use_default_tls")
-            .and_then(Value::as_bool).unwrap_or(true);
-        config.validate().map_err(|error| ConfigStoreError::Invalid {
-            path: self.path.clone(), reason: error.to_string()
-        })?;
+        config
+            .bridge_profiles
+            .insert(config.bridge_transport.clone(), config.bridges.clone());
+        config.webtunnel_sni_imitation = raw
+            .get("webtunnel_sni_imitation")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        config.webtunnel_use_default_tls = raw
+            .get("webtunnel_use_default_tls")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
+        config
+            .validate()
+            .map_err(|error| ConfigStoreError::Invalid {
+                path: self.path.clone(),
+                reason: error.to_string(),
+            })?;
         Ok(config)
     }
 
     pub fn save(&self, config: &AppConfig) -> Result<(), ConfigStoreError> {
-        config.validate().map_err(|error| ConfigStoreError::Invalid {
-            path: self.path.clone(), reason: error.to_string()
-        })?;
-        let mut raw = if self.path.exists() { self.read_object()? } else { Map::new() };
-        let previous_schema = raw.get("schema_version").and_then(Value::as_u64)
+        config
+            .validate()
+            .map_err(|error| ConfigStoreError::Invalid {
+                path: self.path.clone(),
+                reason: error.to_string(),
+            })?;
+        let mut raw = if self.path.exists() {
+            self.read_object()?
+        } else {
+            Map::new()
+        };
+        let previous_schema = raw
+            .get("schema_version")
+            .and_then(Value::as_u64)
             .unwrap_or(CURRENT_SCHEMA_VERSION as u64);
-        raw.insert("schema_version".to_owned(), Value::from(previous_schema.max(CURRENT_SCHEMA_VERSION as u64)));
-        raw.insert("mode".to_owned(), Value::from(if config.theme == ThemeMode::Light { "light" } else { "dark" }));
-        raw.insert("theme_preference".to_owned(), Value::from(match config.theme {
-            ThemeMode::Light => "light", ThemeMode::Dark => "dark", ThemeMode::System => "system"
-        }));
-        raw.insert("system_proxy_auto".to_owned(), Value::from(config.manage_system_proxy_automatically));
-        raw.insert("http_proxy_enabled".to_owned(), Value::from(config.http_proxy_enabled));
-        raw.insert("primary_tor_instances".to_owned(), Value::from(config.primary_tor_instances));
-        raw.insert("bridge_mode".to_owned(), Value::from(config.bridge_mode.as_str()));
-        raw.insert("bridge".to_owned(), Value::from(config.bridge_mode != "direct"));
-        raw.insert("bridge_transport".to_owned(), Value::from(config.bridge_transport.as_str()));
+        raw.insert(
+            "schema_version".to_owned(),
+            Value::from(previous_schema.max(CURRENT_SCHEMA_VERSION as u64)),
+        );
+        raw.insert(
+            "mode".to_owned(),
+            Value::from(if config.theme == ThemeMode::Light {
+                "light"
+            } else {
+                "dark"
+            }),
+        );
+        raw.insert(
+            "theme_preference".to_owned(),
+            Value::from(match config.theme {
+                ThemeMode::Light => "light",
+                ThemeMode::Dark => "dark",
+                ThemeMode::System => "system",
+            }),
+        );
+        raw.insert(
+            "system_proxy_auto".to_owned(),
+            Value::from(config.manage_system_proxy_automatically),
+        );
+        raw.insert(
+            "http_proxy_enabled".to_owned(),
+            Value::from(config.http_proxy_enabled),
+        );
+        raw.insert(
+            "primary_tor_instances".to_owned(),
+            Value::from(config.primary_tor_instances),
+        );
+        raw.insert(
+            "bridge_mode".to_owned(),
+            Value::from(config.bridge_mode.as_str()),
+        );
+        raw.insert(
+            "bridge".to_owned(),
+            Value::from(config.bridge_mode != "direct"),
+        );
+        raw.insert(
+            "bridge_transport".to_owned(),
+            Value::from(config.bridge_transport.as_str()),
+        );
         raw.insert("bridges".to_owned(), Value::from(config.bridges.as_str()));
-        raw.insert("bridge_profiles".to_owned(), Value::Object(config.bridge_profiles.iter()
-            .map(|(key, value)| (key.clone(), Value::from(value.as_str()))).collect()));
-        raw.insert("webtunnel_sni_imitation".to_owned(), Value::from(config.webtunnel_sni_imitation.as_str()));
-        raw.insert("webtunnel_use_default_tls".to_owned(), Value::from(config.webtunnel_use_default_tls));
+        raw.insert(
+            "bridge_profiles".to_owned(),
+            Value::Object(
+                config
+                    .bridge_profiles
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Value::from(value.as_str())))
+                    .collect(),
+            ),
+        );
+        raw.insert(
+            "webtunnel_sni_imitation".to_owned(),
+            Value::from(config.webtunnel_sni_imitation.as_str()),
+        );
+        raw.insert(
+            "webtunnel_use_default_tls".to_owned(),
+            Value::from(config.webtunnel_use_default_tls),
+        );
         self.write_object(&raw)
     }
 
     fn read_object(&self) -> Result<Map<String, Value>, ConfigStoreError> {
         let content = fs::read_to_string(&self.path).map_err(|source| ConfigStoreError::Read {
-            path: self.path.clone(), source
+            path: self.path.clone(),
+            source,
         })?;
-        let value: Value = serde_json::from_str(&content).map_err(|source| ConfigStoreError::Json {
-            path: self.path.clone(), source
-        })?;
-        value.as_object().cloned().ok_or_else(|| ConfigStoreError::Invalid {
-            path: self.path.clone(), reason: "configuration root must be a JSON object".to_owned()
-        })
+        let value: Value =
+            serde_json::from_str(&content).map_err(|source| ConfigStoreError::Json {
+                path: self.path.clone(),
+                source,
+            })?;
+        value
+            .as_object()
+            .cloned()
+            .ok_or_else(|| ConfigStoreError::Invalid {
+                path: self.path.clone(),
+                reason: "configuration root must be a JSON object".to_owned(),
+            })
     }
 
     fn write_object(&self, raw: &Map<String, Value>) -> Result<(), ConfigStoreError> {
-        let parent = self.path.parent().ok_or_else(|| ConfigStoreError::Invalid {
-            path: self.path.clone(), reason: "configuration path has no parent directory".to_owned()
-        })?;
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| ConfigStoreError::Invalid {
+                path: self.path.clone(),
+                reason: "configuration path has no parent directory".to_owned(),
+            })?;
         fs::create_dir_all(parent).map_err(|source| ConfigStoreError::Write {
-            path: self.path.clone(), source
+            path: self.path.clone(),
+            source,
         })?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-                .map_err(|source| ConfigStoreError::Write { path: self.path.clone(), source })?;
+            fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).map_err(|source| {
+                ConfigStoreError::Write {
+                    path: self.path.clone(),
+                    source,
+                }
+            })?;
         }
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
         let temp_path = parent.join(format!(".config.json.{}.{}.tmp", std::process::id(), nonce));
         let result = (|| -> std::io::Result<()> {
             let mut options = OpenOptions::new();
@@ -398,7 +570,10 @@ impl SharedConfigStore {
         })();
         if let Err(source) = result {
             let _ = fs::remove_file(&temp_path);
-            return Err(ConfigStoreError::Write { path: self.path.clone(), source });
+            return Err(ConfigStoreError::Write {
+                path: self.path.clone(),
+                source,
+            });
         }
         Ok(())
     }
@@ -421,8 +596,14 @@ mod tests {
 
     #[test]
     fn invalid_instance_count_is_rejected() {
-        let config = AppConfig { primary_tor_instances: 0, ..AppConfig::default() };
-        assert_eq!(config.validate(), Err(ConfigError::InvalidPrimaryInstanceCount(0)));
+        let config = AppConfig {
+            primary_tor_instances: 0,
+            ..AppConfig::default()
+        };
+        assert_eq!(
+            config.validate(),
+            Err(ConfigError::InvalidPrimaryInstanceCount(0))
+        );
     }
 
     #[test]
@@ -430,13 +611,17 @@ mod tests {
         let mut config = AppConfig::default();
         config.listener_overrides.socks = Some(9155);
         config.listener_overrides.http = Some(9155);
-        assert!(matches!(config.validate(), Err(ConfigError::DuplicatePort(9155, "SOCKS", "HTTP"))));
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::DuplicatePort(9155, "SOCKS", "HTTP"))
+        ));
     }
 
     #[test]
     fn older_partial_json_uses_defaults_for_new_fields() {
-        let config: AppConfig = serde_json::from_str(r#"{"schema_version":1,"primary_tor_instances":2}"#)
-            .expect("legacy-compatible config should deserialize");
+        let config: AppConfig =
+            serde_json::from_str(r#"{"schema_version":1,"primary_tor_instances":2}"#)
+                .expect("legacy-compatible config should deserialize");
         assert_eq!(config.primary_tor_instances, 2);
         assert!(config.http_proxy_enabled);
         assert!(config.listener_overrides.socks.is_none());
@@ -444,17 +629,22 @@ mod tests {
 
     #[test]
     fn loads_python_bridge_profiles_and_preserves_unknown_settings() {
-        let directory = std::env::temp_dir().join(format!("torproxy-config-test-{}", std::process::id()));
+        let directory =
+            std::env::temp_dir().join(format!("torproxy-config-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("config.json");
-        fs::write(&path, r#"{
+        fs::write(
+            &path,
+            r#"{
             "schema_version": 10, "mode": "light", "theme_preference": "light",
             "bridge": true, "bridge_mode": "custom", "bridge_transport": "obfs4",
             "bridges": "obfs4 198.51.100.8:443",
             "bridge_profiles": {"direct": "", "obfs4": "obfs4 198.51.100.8:443"},
             "python_only_setting": {"kept": true}
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let store = SharedConfigStore::at(&path);
         let mut config = store.load().unwrap();
         assert_eq!(config.theme, ThemeMode::Light);
@@ -462,7 +652,8 @@ mod tests {
         assert_eq!(config.bridge_transport, "obfs4");
         config.primary_tor_instances = 2;
         store.save(&config).unwrap();
-        let saved: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(saved["python_only_setting"]["kept"], true);
         assert_eq!(saved["bridge_profiles"]["obfs4"], config.bridges);
         assert_eq!(saved["primary_tor_instances"], 2);

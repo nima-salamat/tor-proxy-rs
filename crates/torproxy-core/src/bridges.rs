@@ -1,8 +1,7 @@
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
 
-pub const SUPPORTED_BRIDGE_TRANSPORTS: [&str; 4] =
-    ["obfs4", "snowflake", "webtunnel", "meek_lite"];
+pub const SUPPORTED_BRIDGE_TRANSPORTS: [&str; 4] = ["obfs4", "snowflake", "webtunnel", "meek_lite"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BridgeParseError {
@@ -34,13 +33,18 @@ pub fn normalize_bridge_record(input: &str) -> Result<String, String> {
     }
 
     let mut fields = line.split_whitespace();
-    let first = fields.next().ok_or_else(|| "A bridge address is required.".to_owned())?;
-    let (transport, authority) = if SUPPORTED_BRIDGE_TRANSPORTS.contains(&first.to_ascii_lowercase().as_str()) {
-        let authority = fields.next().ok_or_else(|| "A transport bridge needs an address and port.".to_owned())?;
-        (first.to_ascii_lowercase(), authority.to_owned())
-    } else {
-        (String::new(), first.to_owned())
-    };
+    let first = fields
+        .next()
+        .ok_or_else(|| "A bridge address is required.".to_owned())?;
+    let (transport, authority) =
+        if SUPPORTED_BRIDGE_TRANSPORTS.contains(&first.to_ascii_lowercase().as_str()) {
+            let authority = fields
+                .next()
+                .ok_or_else(|| "A transport bridge needs an address and port.".to_owned())?;
+            (first.to_ascii_lowercase(), authority.to_owned())
+        } else {
+            (String::new(), first.to_owned())
+        };
     let mut tail: Vec<String> = fields.map(str::to_owned).collect();
 
     let (host, port) = parse_authority(&authority)?;
@@ -60,7 +64,11 @@ pub fn normalize_bridge_record(input: &str) -> Result<String, String> {
     if transport.is_empty() {
         let option_names: HashSet<String> = cleaned
             .iter()
-            .filter_map(|token| token.split_once('=').map(|(key, _)| key.to_ascii_lowercase()))
+            .filter_map(|token| {
+                token
+                    .split_once('=')
+                    .map(|(key, _)| key.to_ascii_lowercase())
+            })
             .collect();
         if option_names.contains("url") && option_names.contains("ver") {
             // A missing WebTunnel label is a common copy/paste error. Restore the
@@ -68,7 +76,10 @@ pub fn normalize_bridge_record(input: &str) -> Result<String, String> {
             return normalize_bridge_with_transport("webtunnel", &canonical_authority, cleaned);
         }
         if !option_names.is_empty() && !option_names.contains("fingerprint") {
-            return Err("Bridge transport options require a transport label (for example, webtunnel).".to_owned());
+            return Err(
+                "Bridge transport options require a transport label (for example, webtunnel)."
+                    .to_owned(),
+            );
         }
     }
 
@@ -82,10 +93,15 @@ fn normalize_bridge_with_transport(
 ) -> Result<String, String> {
     // Permit fingerprints split into multiple clipboard chunks only when they
     // form one exact 40-character Tor identity fingerprint.
-    let mut first_option = tail.iter().position(|token| token.contains('=')).unwrap_or(tail.len());
+    let mut first_option = tail
+        .iter()
+        .position(|token| token.contains('='))
+        .unwrap_or(tail.len());
     if first_option > 1
         && tail[..first_option].iter().all(|token| {
-            !token.is_empty() && token.len() <= 40 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+            !token.is_empty()
+                && token.len() <= 40
+                && token.bytes().all(|byte| byte.is_ascii_hexdigit())
         })
         && tail[..first_option].iter().map(String::len).sum::<usize>() == 40
     {
@@ -97,7 +113,9 @@ fn normalize_bridge_with_transport(
     let positional_fingerprint = if first_option > 0 {
         let fingerprint = tail[..first_option].join("");
         if fingerprint.len() != 40 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return Err("The bridge fingerprint must be exactly 40 hexadecimal characters.".to_owned());
+            return Err(
+                "The bridge fingerprint must be exactly 40 hexadecimal characters.".to_owned(),
+            );
         }
         tail.drain(..first_option);
         Some(fingerprint)
@@ -116,7 +134,10 @@ fn normalize_bridge_with_transport(
         if key.eq_ignore_ascii_case("fingerprint")
             && (value.len() != 40 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         {
-            return Err("The fingerprint= option must contain exactly 40 hexadecimal characters.".to_owned());
+            return Err(
+                "The fingerprint= option must contain exactly 40 hexadecimal characters."
+                    .to_owned(),
+            );
         }
         if key.eq_ignore_ascii_case("sni-imitation") {
             normalize_sni_hostname(value)?;
@@ -142,19 +163,25 @@ fn normalize_bridge_with_transport(
 
 fn parse_authority(authority: &str) -> Result<(String, u16), String> {
     let (host, port_text) = if let Some(rest) = authority.strip_prefix('[') {
-        let (host, port) = rest.split_once("]:").ok_or_else(|| {
-            "IPv6 bridge addresses must use [address]:port notation.".to_owned()
-        })?;
-        let parsed = host.parse::<Ipv6Addr>().map_err(|_| "The bridge contains an invalid IPv6 address.".to_owned())?;
+        let (host, port) = rest
+            .split_once("]:")
+            .ok_or_else(|| "IPv6 bridge addresses must use [address]:port notation.".to_owned())?;
+        let parsed = host
+            .parse::<Ipv6Addr>()
+            .map_err(|_| "The bridge contains an invalid IPv6 address.".to_owned())?;
         (format!("[{}]", parsed), port)
     } else {
         let (host, port) = authority.rsplit_once(':').ok_or_else(|| {
             "Bridge addresses must use IPv4:port or bracketed IPv6:port.".to_owned()
         })?;
-        let parsed = host.parse::<Ipv4Addr>().map_err(|_| "The bridge contains an invalid IPv4 address.".to_owned())?;
+        let parsed = host
+            .parse::<Ipv4Addr>()
+            .map_err(|_| "The bridge contains an invalid IPv4 address.".to_owned())?;
         (parsed.to_string(), port)
     };
-    let port = port_text.parse::<u16>().map_err(|_| "Bridge ports must be between 1 and 65535.".to_owned())?;
+    let port = port_text
+        .parse::<u16>()
+        .map_err(|_| "Bridge ports must be between 1 and 65535.".to_owned())?;
     if port == 0 {
         return Err("Bridge ports must be between 1 and 65535.".to_owned());
     }
@@ -167,7 +194,12 @@ pub fn parse_bridge_text(input: &str) -> Result<Vec<String>, BridgeParseError> {
     let mut errors = Vec::new();
     let mut invalid_records = Vec::new();
 
-    for (index, raw) in input.replace("\r\n", "\n").replace('\r', "\n").lines().enumerate() {
+    for (index, raw) in input
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
+        .lines()
+        .enumerate()
+    {
         let mut line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
@@ -178,7 +210,8 @@ pub fn parse_bridge_text(input: &str) -> Result<Vec<String>, BridgeParseError> {
             let bytes = line.as_bytes();
             let ordinal_end = bytes.iter().position(|b| *b == b'.' || *b == b')');
             if let Some(end) = ordinal_end
-                && end > 0 && end <= 3
+                && end > 0
+                && end <= 3
                 && bytes.get(end + 1) == Some(&b' ')
                 && bytes[..end].iter().all(u8::is_ascii_digit)
             {
@@ -203,14 +236,21 @@ pub fn parse_bridge_text(input: &str) -> Result<Vec<String>, BridgeParseError> {
     if invalid_records.is_empty() {
         Ok(records)
     } else {
-        Err(BridgeParseError { errors, invalid_records })
+        Err(BridgeParseError {
+            errors,
+            invalid_records,
+        })
     }
 }
 
 pub fn infer_bridge_transport(records: &[String]) -> String {
     let mut transports = HashSet::new();
     for record in records {
-        let first = record.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+        let first = record
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         transports.insert(if SUPPORTED_BRIDGE_TRANSPORTS.contains(&first.as_str()) {
             first
         } else {
@@ -219,7 +259,10 @@ pub fn infer_bridge_transport(records: &[String]) -> String {
     }
     match transports.len() {
         0 => "direct".to_owned(),
-        1 => transports.into_iter().next().unwrap_or_else(|| "direct".to_owned()),
+        1 => transports
+            .into_iter()
+            .next()
+            .unwrap_or_else(|| "direct".to_owned()),
         _ => "mixed".to_owned(),
     }
 }
@@ -235,10 +278,13 @@ pub fn normalize_sni_hostname(value: &str) -> Result<String, String> {
     let labels: Vec<&str> = host.split('.').collect();
     if labels.len() < 2
         || labels.iter().any(|label| {
-            label.is_empty() || label.len() > 63
+            label.is_empty()
+                || label.len() > 63
                 || !label.as_bytes()[0].is_ascii_alphanumeric()
                 || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
-                || !label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || !label
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
         })
     {
         return Err("WebTunnel SNI must be a fully qualified DNS hostname.".to_owned());
@@ -255,7 +301,8 @@ mod tests {
     #[test]
     fn normalizes_ipv4_and_ipv6_bridge_records() {
         assert_eq!(
-            normalize_bridge_record(&format!("Bridge OBFS4 198.51.100.8:443 {FINGERPRINT}")).unwrap(),
+            normalize_bridge_record(&format!("Bridge OBFS4 198.51.100.8:443 {FINGERPRINT}"))
+                .unwrap(),
             format!("obfs4 198.51.100.8:443 {FINGERPRINT}")
         );
         assert_eq!(
@@ -281,7 +328,9 @@ mod tests {
 
     #[test]
     fn parser_deduplicates_and_infers_a_transport_profile() {
-        let text = format!("obfs4 198.51.100.8:443 {FINGERPRINT}\nBridge obfs4 198.51.100.8:443 {FINGERPRINT}");
+        let text = format!(
+            "obfs4 198.51.100.8:443 {FINGERPRINT}\nBridge obfs4 198.51.100.8:443 {FINGERPRINT}"
+        );
         let records = parse_bridge_text(&text).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(infer_bridge_transport(&records), "obfs4");

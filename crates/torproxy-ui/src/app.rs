@@ -5,11 +5,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Vec2};
 use tokio::runtime::Runtime;
+use torproxy_core::bridges::{
+    SUPPORTED_BRIDGE_TRANSPORTS, infer_bridge_transport, parse_bridge_text,
+};
 use torproxy_core::{
     AppConfig, AppSnapshot, ConnectionState, LogEntry, LogLevel, ProxyEndpoints, SharedConfigStore,
     ThemeMode, user_data_directory,
 };
-use torproxy_core::bridges::{infer_bridge_transport, parse_bridge_text, SUPPORTED_BRIDGE_TRANSPORTS};
 use torproxy_runtime::{RuntimeSnapshot, RuntimeState, TorRuntimeHandle, spawn_tor_runtime};
 use torproxy_tor::{TorLaunchConfig, TorLogStream};
 
@@ -108,14 +110,13 @@ pub struct TorProxyApp {
 
 impl TorProxyApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let (config_store, config, config_storage_error) =
-            match SharedConfigStore::open_default() {
-                Ok(store) => match store.load() {
-                    Ok(config) => (Some(store), config, None),
-                    Err(error) => (Some(store), AppConfig::default(), Some(error.to_string())),
-                },
-                Err(error) => (None, AppConfig::default(), Some(error.to_string())),
-            };
+        let (config_store, config, config_storage_error) = match SharedConfigStore::open_default() {
+            Ok(store) => match store.load() {
+                Ok(config) => (Some(store), config, None),
+                Err(error) => (Some(store), AppConfig::default(), Some(error.to_string())),
+            },
+            Err(error) => (None, AppConfig::default(), Some(error.to_string())),
+        };
         theme::apply(&cc.egui_ctx, config.theme);
 
         let async_runtime = tokio::runtime::Builder::new_multi_thread()
@@ -189,11 +190,15 @@ impl TorProxyApp {
             "custom" => match parse_bridge_text(&self.config.bridges) {
                 Ok(records) if !records.is_empty() => records,
                 Ok(_) => {
-                    self.action_error = Some("Custom bridge mode is enabled, but the bridge list is empty.".to_owned());
+                    self.action_error = Some(
+                        "Custom bridge mode is enabled, but the bridge list is empty.".to_owned(),
+                    );
                     return;
                 }
                 Err(error) => {
-                    self.action_error = Some(format!("Fix the saved bridge records before connecting: {error}"));
+                    self.action_error = Some(format!(
+                        "Fix the saved bridge records before connecting: {error}"
+                    ));
                     return;
                 }
             },
@@ -216,12 +221,17 @@ impl TorProxyApp {
         });
         let transport_executable = if needs_transport {
             let Some(tor_directory) = executable.parent() else {
-                self.action_error = Some("The selected Tor executable has no parent directory.".to_owned());
+                self.action_error =
+                    Some("The selected Tor executable has no parent directory.".to_owned());
                 return;
             };
             let transport_directory = tor_directory.join("pluggable_transports");
             let candidates = [
-                transport_directory.join(if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" }),
+                transport_directory.join(if cfg!(windows) {
+                    "lyrebird.exe"
+                } else {
+                    "lyrebird"
+                }),
                 transport_directory.join("lyrebird"),
                 transport_directory.join("lyrebird.exe"),
             ];
@@ -257,14 +267,12 @@ impl TorProxyApp {
             let data_directory = if index == 0 {
                 data_root.join("tor")
             } else {
-                data_root.join("tor-workers").join(format!("instance-{}", index + 1))
+                data_root
+                    .join("tor-workers")
+                    .join(format!("instance-{}", index + 1))
             };
-            let mut launch = TorLaunchConfig::new(
-                executable.clone(),
-                data_directory,
-                socks_port,
-                control_port,
-            );
+            let mut launch =
+                TorLaunchConfig::new(executable.clone(), data_directory, socks_port, control_port);
             launch.bridges = bridge_records.clone();
             launch.transport_executable = transport_executable.clone();
             launch.webtunnel_sni_imitation = self.config.webtunnel_sni_imitation.clone();
@@ -285,7 +293,7 @@ impl TorProxyApp {
         self.config.sync_active_bridge_profile();
         let Some(store) = self.config_store.as_ref() else {
             self.config_storage_error = Some(
-                "The shared Python TorProxy configuration directory is unavailable.".to_owned()
+                "The shared Python TorProxy configuration directory is unavailable.".to_owned(),
             );
             return false;
         };
@@ -315,7 +323,8 @@ impl TorProxyApp {
         let parsed = match parse_bridge_text(&self.bridge_input) {
             Ok(records) if !records.is_empty() => records,
             Ok(_) => {
-                self.bridge_error = Some("Enter at least one complete Tor bridge record.".to_owned());
+                self.bridge_error =
+                    Some("Enter at least one complete Tor bridge record.".to_owned());
                 return;
             }
             Err(error) => {
@@ -328,11 +337,20 @@ impl TorProxyApp {
             return;
         }
 
-        let mut existing: Vec<String> = self.config.bridges.lines()
-            .map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+        let mut existing: Vec<String> = self
+            .config
+            .bridges
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
         if let Some(index) = self.bridge_editing {
             if index >= existing.len() {
-                self.bridge_error = Some("The selected bridge no longer exists. Refresh the list and try again.".to_owned());
+                self.bridge_error = Some(
+                    "The selected bridge no longer exists. Refresh the list and try again."
+                        .to_owned(),
+                );
                 self.bridge_editing = None;
                 return;
             }
@@ -348,7 +366,9 @@ impl TorProxyApp {
         let inferred = parse_bridge_text(&existing.join("\n"))
             .map(|records| infer_bridge_transport(&records))
             .unwrap_or_else(|_| self.config.bridge_transport.clone());
-        self.config.bridge_profiles.insert(inferred.clone(), existing.join("\n"));
+        self.config
+            .bridge_profiles
+            .insert(inferred.clone(), existing.join("\n"));
         self.config.bridge_transport = inferred;
         self.config.bridges = existing.join("\n");
         self.config.bridge_mode = "custom".to_owned();
@@ -361,8 +381,14 @@ impl TorProxyApp {
     }
 
     fn remove_bridge(&mut self, index: usize) {
-        let mut records: Vec<String> = self.config.bridges.lines()
-            .map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+        let mut records: Vec<String> = self
+            .config
+            .bridges
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
         if index >= records.len() {
             return;
         }
@@ -385,7 +411,9 @@ impl TorProxyApp {
                 ui.vertical(|ui| {
                     ui.label(
                         RichText::new("BRIDGE ROUTING")
-                            .size(9.0).strong().color(ui.visuals().weak_text_color())
+                            .size(9.0)
+                            .strong()
+                            .color(ui.visuals().weak_text_color()),
                     );
                     ui.heading("Connection mode");
                 });
@@ -519,13 +547,24 @@ impl TorProxyApp {
         });
 
         ui.add_space(10.0);
-        let records: Vec<String> = self.config.bridges.lines()
-            .map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+        let records: Vec<String> = self
+            .config
+            .bridges
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Saved bridges");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{} RECORDS", records.len())).size(9.0).strong().color(ui.visuals().weak_text_color()));
+                    ui.label(
+                        RichText::new(format!("{} RECORDS", records.len()))
+                            .size(9.0)
+                            .strong()
+                            .color(ui.visuals().weak_text_color()),
+                    );
                 });
             });
             ui.separator();
@@ -533,7 +572,11 @@ impl TorProxyApp {
                 ui.vertical_centered(|ui| {
                     ui.add_space(14.0);
                     ui.label(RichText::new("No bridges in this profile").strong());
-                    ui.label(RichText::new("Paste a complete bridge line above to add one.").size(10.0).color(ui.visuals().weak_text_color()));
+                    ui.label(
+                        RichText::new("Paste a complete bridge line above to add one.")
+                            .size(10.0)
+                            .color(ui.visuals().weak_text_color()),
+                    );
                     ui.add_space(14.0);
                 });
             }
@@ -541,14 +584,25 @@ impl TorProxyApp {
             let mut remove = None;
             for (index, record) in records.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{:02}", index + 1)).size(10.0).strong().color(ui.visuals().weak_text_color()));
+                    ui.label(
+                        RichText::new(format!("{:02}", index + 1))
+                            .size(10.0)
+                            .strong()
+                            .color(ui.visuals().weak_text_color()),
+                    );
                     ui.add(egui::Label::new(RichText::new(record).monospace().size(10.0)).wrap());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Remove").clicked() { remove = Some(index); }
-                        if ui.small_button("Edit").clicked() { edit = Some(index); }
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(index);
+                        }
+                        if ui.small_button("Edit").clicked() {
+                            edit = Some(index);
+                        }
                     });
                 });
-                if index + 1 < records.len() { ui.separator(); }
+                if index + 1 < records.len() {
+                    ui.separator();
+                }
             }
             if let Some(index) = edit {
                 self.bridge_editing = Some(index);
@@ -563,11 +617,24 @@ impl TorProxyApp {
         ui.add_space(10.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.heading("WebTunnel compatibility");
-            ui.checkbox(&mut self.config.webtunnel_use_default_tls, "Use Go-native TLS (utls=none) for WebTunnel");
-            ui.label(RichText::new("This mirrors the Python application's default WebTunnel compatibility option.").size(10.0).color(ui.visuals().weak_text_color()));
+            ui.checkbox(
+                &mut self.config.webtunnel_use_default_tls,
+                "Use Go-native TLS (utls=none) for WebTunnel",
+            );
+            ui.label(
+                RichText::new(
+                    "This mirrors the Python application's default WebTunnel compatibility option.",
+                )
+                .size(10.0)
+                .color(ui.visuals().weak_text_color()),
+            );
             ui.horizontal(|ui| {
                 ui.label("SNI imitation hostname");
-                ui.add(egui::TextEdit::singleline(&mut self.config.webtunnel_sni_imitation).desired_width(220.0).hint_text("www.example.com"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.config.webtunnel_sni_imitation)
+                        .desired_width(220.0)
+                        .hint_text("www.example.com"),
+                );
             });
             if ui.button("Save WebTunnel options").clicked() {
                 self.persist_config();
@@ -579,7 +646,13 @@ impl TorProxyApp {
             ui.label(RichText::new("Bridge edits are saved now and will be used the next time Tor starts. The active Tor processes are not modified in-place.").size(10.0).color(ui.visuals().weak_text_color()));
         } else {
             ui.add_space(8.0);
-            ui.label(RichText::new("Saved custom bridges are applied to each Tor worker when you press Connect.").size(10.0).color(ui.visuals().weak_text_color()));
+            ui.label(
+                RichText::new(
+                    "Saved custom bridges are applied to each Tor worker when you press Connect.",
+                )
+                .size(10.0)
+                .color(ui.visuals().weak_text_color()),
+            );
         }
     }
 
@@ -1267,7 +1340,9 @@ impl TorProxyApp {
     }
 
     fn render_settings(&mut self, ui: &mut egui::Ui) {
-        let config_path = self.config_store.as_ref()
+        let config_path = self
+            .config_store
+            .as_ref()
             .map(|store| store.path().display().to_string())
             .unwrap_or_else(|| "Unavailable".to_owned());
         let data_path = user_data_directory()
@@ -1350,20 +1425,20 @@ impl TorProxyApp {
             setting_row(
                 ui,
                 "Persistent configuration",
-                if self.config_store.is_some() { "Shared Python config.json · active" } else { "Unavailable · settings cannot be saved" },
+                if self.config_store.is_some() {
+                    "Shared Python config.json · active"
+                } else {
+                    "Unavailable · settings cannot be saved"
+                },
             );
-            setting_row(
-                ui,
-                "Config file",
-                &config_path,
-            );
-            setting_row(
-                ui,
-                "Data directory",
-                &data_path,
-            );
+            setting_row(ui, "Config file", &config_path);
+            setting_row(ui, "Data directory", &data_path);
             if let Some(error) = &self.config_storage_error {
-                ui.label(RichText::new(error).size(10.0).color(Color32::from_rgb(238, 106, 112)));
+                ui.label(
+                    RichText::new(error)
+                        .size(10.0)
+                        .color(Color32::from_rgb(238, 106, 112)),
+                );
             }
         });
     }

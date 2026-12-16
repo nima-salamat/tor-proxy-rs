@@ -77,11 +77,16 @@ impl TorLaunchConfig {
 
         let uses_pluggable_transport = self.bridges.iter().any(|bridge| {
             bridge.split_whitespace().next().is_some_and(|transport| {
-                matches!(transport.to_ascii_lowercase().as_str(), "obfs4" | "snowflake" | "webtunnel" | "meek_lite")
+                matches!(
+                    transport.to_ascii_lowercase().as_str(),
+                    "obfs4" | "snowflake" | "webtunnel" | "meek_lite"
+                )
             })
         });
         if uses_pluggable_transport {
-            let executable = self.transport_executable.as_ref()
+            let executable = self
+                .transport_executable
+                .as_ref()
                 .ok_or(TorConfigError::MissingTransportExecutable)?;
             if !executable.is_file() {
                 return Err(TorConfigError::MissingTransportExecutable);
@@ -89,8 +94,13 @@ impl TorLaunchConfig {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                if executable.metadata().map_err(|_| TorConfigError::MissingTransportExecutable)?
-                    .permissions().mode() & 0o111 == 0
+                if executable
+                    .metadata()
+                    .map_err(|_| TorConfigError::MissingTransportExecutable)?
+                    .permissions()
+                    .mode()
+                    & 0o111
+                    == 0
                 {
                     return Err(TorConfigError::MissingTransportExecutable);
                 }
@@ -146,12 +156,17 @@ fn validate_sni_hostname(value: &str) -> Result<(), TorConfigError> {
         return Err(TorConfigError::InvalidSniHostname);
     }
     let labels: Vec<&str> = value.split('.').collect();
-    if labels.len() < 2 || labels.iter().any(|label| {
-        label.is_empty() || label.len() > 63
-            || !label.as_bytes()[0].is_ascii_alphanumeric()
-            || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
-            || !label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-    }) {
+    if labels.len() < 2
+        || labels.iter().any(|label| {
+            label.is_empty()
+                || label.len() > 63
+                || !label.as_bytes()[0].is_ascii_alphanumeric()
+                || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+                || !label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        })
+    {
         return Err(TorConfigError::InvalidSniHostname);
     }
     Ok(())
