@@ -217,11 +217,12 @@ impl TorProxyApp {
 
         // Built-in presets resolve the exact transport executable and plugin
         // declaration from the hash-verified bundle inside TorProcess::start.
-        let needs_transport = builtin_preset.is_none() && bridge_records.iter().any(|record| {
-            record.split_whitespace().next().is_some_and(|name| {
-                SUPPORTED_BRIDGE_TRANSPORTS.contains(&name.to_ascii_lowercase().as_str())
-            })
-        });
+        let needs_transport = builtin_preset.is_none()
+            && bridge_records.iter().any(|record| {
+                record.split_whitespace().next().is_some_and(|name| {
+                    SUPPORTED_BRIDGE_TRANSPORTS.contains(&name.to_ascii_lowercase().as_str())
+                })
+            });
         let transport_executable = if needs_transport {
             let Some(tor_directory) = executable.parent() else {
                 self.action_error =
@@ -230,7 +231,11 @@ impl TorProxyApp {
             };
             let transport_directory = tor_directory.join("pluggable_transports");
             let candidates = [
-                transport_directory.join(if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" }),
+                transport_directory.join(if cfg!(windows) {
+                    "lyrebird.exe"
+                } else {
+                    "lyrebird"
+                }),
                 transport_directory.join("lyrebird"),
                 transport_directory.join("lyrebird.exe"),
             ];
@@ -607,13 +612,24 @@ impl TorProxyApp {
         });
 
         ui.add_space(10.0);
-        let records: Vec<String> = self.config.bridges.lines()
-            .map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
+        let records: Vec<String> = self
+            .config
+            .bridges
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect();
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Saved bridges");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{} RECORDS", records.len())).size(9.0).strong().color(ui.visuals().weak_text_color()));
+                    ui.label(
+                        RichText::new(format!("{} RECORDS", records.len()))
+                            .size(9.0)
+                            .strong()
+                            .color(ui.visuals().weak_text_color()),
+                    );
                 });
             });
             ui.separator();
@@ -621,7 +637,11 @@ impl TorProxyApp {
                 ui.vertical_centered(|ui| {
                     ui.add_space(14.0);
                     ui.label(RichText::new("No bridges in this profile").strong());
-                    ui.label(RichText::new("Paste one or more complete records above.").size(10.0).color(ui.visuals().weak_text_color()));
+                    ui.label(
+                        RichText::new("Paste one or more complete records above.")
+                            .size(10.0)
+                            .color(ui.visuals().weak_text_color()),
+                    );
                     ui.add_space(14.0);
                 });
             }
@@ -629,14 +649,25 @@ impl TorProxyApp {
             let mut remove = None;
             for (index, record) in records.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{:02}", index + 1)).size(10.0).strong().color(ui.visuals().weak_text_color()));
+                    ui.label(
+                        RichText::new(format!("{:02}", index + 1))
+                            .size(10.0)
+                            .strong()
+                            .color(ui.visuals().weak_text_color()),
+                    );
                     ui.add(egui::Label::new(RichText::new(record).monospace().size(10.0)).wrap());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Remove").clicked() { remove = Some(index); }
-                        if ui.small_button("Edit").clicked() { edit = Some(index); }
+                        if ui.small_button("Remove").clicked() {
+                            remove = Some(index);
+                        }
+                        if ui.small_button("Edit").clicked() {
+                            edit = Some(index);
+                        }
                     });
                 });
-                if index + 1 < records.len() { ui.separator(); }
+                if index + 1 < records.len() {
+                    ui.separator();
+                }
             }
             if let Some(index) = edit {
                 self.bridge_editing = Some(index);
@@ -654,15 +685,28 @@ impl TorProxyApp {
         let mut webtunnel_changed = false;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.heading("WebTunnel compatibility");
-            webtunnel_changed |= ui.checkbox(&mut default_tls, "Use Go-native TLS (utls=none) for WebTunnel").changed();
-            ui.label(RichText::new("This mirrors the Python application's WebTunnel compatibility option.").size(10.0).color(ui.visuals().weak_text_color()));
+            webtunnel_changed |= ui
+                .checkbox(
+                    &mut default_tls,
+                    "Use Go-native TLS (utls=none) for WebTunnel",
+                )
+                .changed();
+            ui.label(
+                RichText::new(
+                    "This mirrors the Python application's WebTunnel compatibility option.",
+                )
+                .size(10.0)
+                .color(ui.visuals().weak_text_color()),
+            );
             ui.horizontal(|ui| {
                 ui.label("SNI imitation hostname");
-                webtunnel_changed |= ui.add(
-                    egui::TextEdit::singleline(&mut sni)
-                        .desired_width(220.0)
-                        .hint_text("www.example.com"),
-                ).changed();
+                webtunnel_changed |= ui
+                    .add(
+                        egui::TextEdit::singleline(&mut sni)
+                            .desired_width(220.0)
+                            .hint_text("www.example.com"),
+                    )
+                    .changed();
             });
             if ui.button("Save WebTunnel options").clicked() {
                 webtunnel_changed = true;
@@ -685,7 +729,13 @@ impl TorProxyApp {
         if self.snapshot.connection.is_ready() {
             ui.label(RichText::new("Bridge edits are saved now and will be used the next time Tor starts. The active Tor processes are not modified in-place.").size(10.0).color(ui.visuals().weak_text_color()));
         } else {
-            ui.label(RichText::new("Saved custom bridges are applied to each Tor worker when you press Connect.").size(10.0).color(ui.visuals().weak_text_color()));
+            ui.label(
+                RichText::new(
+                    "Saved custom bridges are applied to each Tor worker when you press Connect.",
+                )
+                .size(10.0)
+                .color(ui.visuals().weak_text_color()),
+            );
         }
     }
 
@@ -1815,7 +1865,10 @@ fn detect_tor_executable(saved_path: Option<&str>) -> Result<PathBuf, String> {
         if let Some(candidate) = candidates.into_iter().find(|path| path.is_file()) {
             return candidate.canonicalize().map_err(|error| error.to_string());
         }
-        return Err(format!("The saved Tor path does not contain a usable {name}: {}", saved.display()));
+        return Err(format!(
+            "The saved Tor path does not contain a usable {name}: {}",
+            saved.display()
+        ));
     }
 
     // Python TorProxy stores installed Expert Bundles in <data>/bundles.
@@ -1828,19 +1881,26 @@ fn detect_tor_executable(saved_path: Option<&str>) -> Result<PathBuf, String> {
                 .map(|entry| entry.path())
                 .filter(|path| {
                     path.is_dir()
-                        && path.file_name().and_then(|value| value.to_str())
+                        && path
+                            .file_name()
+                            .and_then(|value| value.to_str())
                             .is_some_and(|value| value.starts_with("tor-expert-bundle-"))
                         && path.join(".torproxy-verified.json").is_file()
                 })
                 .collect();
-            candidates.sort_by_key(|path| std::cmp::Reverse(path.file_name().map(|name| name.to_os_string())));
+            candidates.sort_by_key(|path| {
+                std::cmp::Reverse(path.file_name().map(|name| name.to_os_string()))
+            });
             for bundle in candidates {
                 let executable = bundle.join("tor").join(name);
                 if executable.is_file() {
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::PermissionsExt;
-                        if std::fs::metadata(&executable).map(|metadata| metadata.permissions().mode() & 0o111 != 0).unwrap_or(false) {
+                        if std::fs::metadata(&executable)
+                            .map(|metadata| metadata.permissions().mode() & 0o111 != 0)
+                            .unwrap_or(false)
+                        {
                             return executable.canonicalize().map_err(|error| error.to_string());
                         }
                     }
