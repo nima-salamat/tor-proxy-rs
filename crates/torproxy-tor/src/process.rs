@@ -693,8 +693,9 @@ fn emit_log_line(
 
 #[cfg(test)]
 mod tests {
-    use super::{emit_log_line, torrc_quote};
-    use crate::TorLogStream;
+    use super::{emit_log_line, torrc_quote, write_torrc};
+    use crate::{TorLaunchConfig, TorLogStream};
+    use std::fs;
     use std::path::Path;
     use tokio::sync::broadcast;
 
@@ -721,4 +722,31 @@ mod tests {
         let line = receiver.try_recv().expect("log line should be delivered");
         assert!(line.line.ends_with("…[line truncated]"));
     }
+    #[test]
+    fn webtunnel_bridge_torrc_uses_lyrebird_and_python_tls_compatibility() {
+        let root = std::env::temp_dir().join(format!("torproxy-bridge-torrc-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("pluggable_transports")).unwrap();
+        let lyrebird = root.join("pluggable_transports").join(if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" });
+        fs::write(&lyrebird, b"transport placeholder").unwrap();
+
+        let mut config = TorLaunchConfig::new("tor", root.join("data"), 19_155, 19_156);
+        config.bridges.push(
+            "webtunnel 198.51.100.20:443 0123456789ABCDEF0123456789ABCDEF01234567 url=https://front.example/tunnel ver=0.0.1 utls=chrome".to_owned()
+        );
+        config.transport_executable = Some(lyrebird.clone());
+        config.webtunnel_sni_imitation = "front.example".to_owned();
+
+        let torrc = write_torrc(&config, &root).expect("Tor configuration should be generated");
+        let contents = fs::read_to_string(&torrc).unwrap();
+        assert!(contents.contains("UseBridges 1"));
+        assert!(contents.contains("ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec "));
+        assert!(contents.contains("Bridge webtunnel 198.51.100.20:443 0123456789ABCDEF0123456789ABCDEF01234567"));
+        assert!(contents.contains("utls=none"));
+        assert!(contents.contains("sni-imitation=front.example"));
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+
 }
