@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
@@ -310,7 +310,7 @@ fn verified_bundle_archive(
     }
 
     let archive_digest = digest_file(&archive_path)?;
-    if format!("{:x}", archive_digest) != expected_digest {
+    if format_sha256(&archive_digest) != expected_digest {
         return Err(BuiltinBridgeError::ArchiveDigestMismatch);
     }
     Ok(Some(archive_path))
@@ -335,6 +335,16 @@ fn read_limited_file(path: &Path, max_size: u64) -> Result<Vec<u8>, std::io::Err
         ));
     }
     Ok(bytes)
+}
+
+fn format_sha256(digest: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(64);
+    for byte in digest {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
 }
 
 fn digest_file(path: &Path) -> Result<[u8; 32], std::io::Error> {
@@ -362,7 +372,7 @@ fn read_archive_member(
     let mut expanded_bytes = 0_u64;
     let mut entry_count = 0_usize;
     for entry in archive.entries()? {
-        let mut entry = entry?;
+        let entry = entry?;
         entry_count = entry_count.saturating_add(1);
         if entry_count > MAX_ARCHIVE_ENTRIES {
             return Err(BuiltinBridgeError::InvalidArchive);
