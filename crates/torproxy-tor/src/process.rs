@@ -138,10 +138,9 @@ impl TorProcess {
         let torrc_path = write_torrc(&config, &data_directory)?;
 
         let mut command = Command::new(&executable);
-        if let Some(godebug) = webtunnel_godebug_override(
-            &config.bridges,
-            std::env::var("GODEBUG").ok().as_deref(),
-        ) {
+        if let Some(godebug) =
+            webtunnel_godebug_override(&config.bridges, std::env::var("GODEBUG").ok().as_deref())
+        {
             command.env("GODEBUG", godebug);
         }
         command
@@ -406,25 +405,35 @@ fn acquire_data_directory_lock(data_directory: &Path) -> Result<File, TorError> 
 fn webtunnel_godebug_override(bridges: &[String], inherited: Option<&str>) -> Option<String> {
     let uses_webtunnel = bridges.iter().any(|record| {
         let fields: Vec<&str> = record.split_whitespace().collect();
-        if fields.first().is_some_and(|name| name.eq_ignore_ascii_case("webtunnel")) {
+        if fields
+            .first()
+            .is_some_and(|name| name.eq_ignore_ascii_case("webtunnel"))
+        {
             return true;
         }
-        let option_names: Vec<&str> = fields.iter().filter_map(|field| {
-            field.split_once('=').map(|(key, _)| key)
-        }).collect();
-        option_names.iter().any(|key| key.eq_ignore_ascii_case("url"))
-            && option_names.iter().any(|key| key.eq_ignore_ascii_case("ver"))
+        let option_names: Vec<&str> = fields
+            .iter()
+            .filter_map(|field| field.split_once('=').map(|(key, _)| key))
+            .collect();
+        option_names
+            .iter()
+            .any(|key| key.eq_ignore_ascii_case("url"))
+            && option_names
+                .iter()
+                .any(|key| key.eq_ignore_ascii_case("ver"))
     });
     if !uses_webtunnel {
         return None;
     }
 
-    let mut entries: Vec<String> = inherited.unwrap_or_default()
+    let mut entries: Vec<String> = inherited
+        .unwrap_or_default()
         .split(',')
         .map(str::trim)
         .filter(|entry| !entry.is_empty())
         .filter(|entry| {
-            !entry.split_once('=')
+            !entry
+                .split_once('=')
                 .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("tlssecpmlkem"))
         })
         .map(str::to_owned)
@@ -787,13 +796,15 @@ mod tests {
         let result = super::webtunnel_godebug_override(
             &bridges,
             Some("netdns=go,tlssecpmlkem=1,tracebacklabels=1"),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(result, "netdns=go,tracebacklabels=1,tlssecpmlkem=0");
 
-        let non_webtunnel = vec![
-            "obfs4 198.51.100.8:443 0123456789ABCDEF0123456789ABCDEF01234567".to_owned(),
-        ];
-        assert!(super::webtunnel_godebug_override(&non_webtunnel, Some("tlssecpmlkem=1")).is_none());
+        let non_webtunnel =
+            vec!["obfs4 198.51.100.8:443 0123456789ABCDEF0123456789ABCDEF01234567".to_owned()];
+        assert!(
+            super::webtunnel_godebug_override(&non_webtunnel, Some("tlssecpmlkem=1")).is_none()
+        );
     }
 
     #[test]
