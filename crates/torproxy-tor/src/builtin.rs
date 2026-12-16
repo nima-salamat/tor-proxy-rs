@@ -537,7 +537,7 @@ fn validate_transport_filename(raw: &str) -> Result<String, BuiltinBridgeError> 
 
 #[cfg(test)]
 mod tests {
-    use super::{load_builtin_bridge, verify_managed_bundle, BuiltinBridgeError};
+    use super::{BuiltinBridgeError, load_builtin_bridge, verify_managed_bundle};
     use flate2::Compression;
     use flate2::write::GzEncoder;
     use serde_json::json;
@@ -686,7 +686,11 @@ mod tests {
 
     #[test]
     fn built_in_presets_reject_local_unverified_imports_but_tor_can_use_them() {
-        let plugin_name = if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" };
+        let plugin_name = if cfg!(windows) {
+            "lyrebird.exe"
+        } else {
+            "lyrebird"
+        };
         let (tor, archive) = make_bundle(
             "snowflake-unverified",
             json!({"snowflake": [format!(
@@ -714,10 +718,8 @@ mod tests {
 
     #[test]
     fn external_tor_executable_does_not_require_a_bundle_marker() {
-        let directory = std::env::temp_dir().join(format!(
-            "torproxy-external-tor-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("torproxy-external-tor-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory).unwrap();
         let executable = directory.join(if cfg!(windows) { "tor.exe" } else { "tor" });

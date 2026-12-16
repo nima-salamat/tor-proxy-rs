@@ -541,10 +541,9 @@ impl SharedConfigStore {
         }
         if let Ok(records) = parse_bridge_text(&config.bridges) {
             config.bridges = records.join("\n");
-            config.bridge_profiles.insert(
-                config.bridge_transport.clone(),
-                config.bridges.clone(),
-            );
+            config
+                .bridge_profiles
+                .insert(config.bridge_transport.clone(), config.bridges.clone());
         }
 
         config.webtunnel_sni_imitation = match raw.get("webtunnel_sni_imitation") {
@@ -567,13 +566,13 @@ impl SharedConfigStore {
             }
             None => true,
         };
-        config.webtunnel_sni_imitation =
-            crate::bridges::normalize_sni_hostname(&config.webtunnel_sni_imitation).map_err(
-                |reason| ConfigStoreError::Invalid {
-                    path: self.path.clone(),
-                    reason: format!("webtunnel_sni_imitation is invalid: {reason}"),
-                },
-            )?;
+        config.webtunnel_sni_imitation = crate::bridges::normalize_sni_hostname(
+            &config.webtunnel_sni_imitation,
+        )
+        .map_err(|reason| ConfigStoreError::Invalid {
+            path: self.path.clone(),
+            reason: format!("webtunnel_sni_imitation is invalid: {reason}"),
+        })?;
         config
             .validate()
             .map_err(|error| ConfigStoreError::Invalid {
@@ -965,6 +964,4 @@ mod tests {
         assert_eq!(config.webtunnel_sni_imitation, "www.example.com");
         let _ = fs::remove_dir_all(directory);
     }
-
-
 }
