@@ -3,6 +3,7 @@ members = [
     "crates/torproxy-core",
     "crates/torproxy-tor",
     "crates/torproxy-runtime",
+    "crates/torproxy-proxy",
     "crates/torproxy-ui",
     "crates/torproxy-desktop",
 ]

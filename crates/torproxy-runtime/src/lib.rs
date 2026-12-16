@@ -11,7 +11,7 @@ use thiserror::Error;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use torproxy_tor::{
-    TorLaunchConfig, TorLogLine, TorLogStream, TorProcess, TorStartReport, TorStopReport,
+    TorLaunchConfig, TorLogLine, TorLogStream, TorProcess, TorStopReport,
 };
 
 const COMMAND_CAPACITY: usize = 32;
