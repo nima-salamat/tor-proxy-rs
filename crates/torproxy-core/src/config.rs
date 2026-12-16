@@ -322,6 +322,7 @@ impl SharedConfigStore {
         &self.path
     }
 
+    #[allow(clippy::field_reassign_with_default)]
     pub fn load(&self) -> Result<AppConfig, ConfigStoreError> {
         if !self.path.exists() {
             let config = AppConfig::default();
@@ -330,7 +331,6 @@ impl SharedConfigStore {
         }
         let raw = self.read_object()?;
         // Loading a legacy JSON object intentionally maps individual persisted keys.
-        #[allow(clippy::field_reassign_with_default)]
         let mut config = AppConfig::default();
         config.schema_version = raw
             .get("schema_version")
@@ -664,9 +664,11 @@ mod tests {
 
     #[test]
     fn switching_transport_keeps_separate_manual_lists() {
-        let mut config = AppConfig::default();
-        config.bridge_transport = "obfs4".to_owned();
-        config.bridges = "obfs4 198.51.100.8:443".to_owned();
+        let mut config = AppConfig {
+            bridge_transport: "obfs4".to_owned(),
+            bridges: "obfs4 198.51.100.8:443".to_owned(),
+            ..AppConfig::default()
+        };
         config.set_bridge_transport("snowflake").unwrap();
         assert_eq!(config.bridges, "");
         config.bridges = "snowflake 198.51.100.9:443".to_owned();
