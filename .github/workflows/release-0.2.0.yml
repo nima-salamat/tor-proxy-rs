@@ -1,0 +1,193 @@
+name: Build and publish TorProxy RS v0.2.0
+
+on:
+  push:
+    branches:
+      - "release/v0.2.0"
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-v0.2.0
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Generate and pin Cargo.lock
+    runs-on: ubuntu-latest
+    outputs:
+      source_sha: ${{ needs.prepare.outputs.source_sha }}
+    steps:
+      - name: Checkout release branch
+        uses: actions/checkout@v4
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Generate dependency lockfile
+        run: cargo generate-lockfile
+      - name: Commit lockfile to release branch
+        id: commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock
+          if ! git diff --cached --quiet; then
+            git commit -m "build: pin Rust dependencies for v0.2.0 [skip ci]"
+            git push origin HEAD:refs/heads/release/v0.2.0
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x86_64
+            os: windows-latest
+          - platform: linux-x86_64
+            os: ubuntu-22.04
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Checkout pinned source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+
+      - name: Install Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxkbcommon-dev \
+            libssl-dev \
+            pkg-config
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Build desktop application
+        run: cargo build --locked --release -p torproxy-desktop
+
+      - name: Package Linux archive
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/stage
+          install -m 0755 target/release/torproxy dist/stage/torproxy
+          install -m 0644 README.md dist/stage/README.md
+          install -m 0644 RELEASE_NOTES_0.2.0.md dist/stage/RELEASE_NOTES.txt
+          install -m 0644 LICENSE dist/stage/LICENSE
+          cat > dist/stage/INSTALL.txt <<'EOF'
+          TorProxy RS 0.2.0 - Linux x86_64
+
+          1. Extract this archive.
+          2. Install a compatible Tor Expert Bundle separately. The Rust app
+             consumes the per-user TorProxy bundle/configuration layout.
+          3. Put tor on PATH, set TORPROXY_TOR_EXECUTABLE, or select a saved
+             Tor executable in the shared Python TorProxy configuration.
+          4. Run ./torproxy.
+
+          Built-in Snowflake/Meek presets require a TorProxy-managed x86_64
+          bundle with its .torproxy-verified.json marker, matching original
+          archive, and bundled pluggable transport. Custom PT records require
+          pluggable_transports/lyrebird.
+
+          Proxy listeners are loopback-only. This prerelease does not modify
+          desktop/system proxy settings and does not include sing-box TUN.
+          EOF
+          tar -czf dist/TorProxy-RS-v0.2.0-linux-x86_64.tar.gz -C dist/stage .
+
+      - name: Package Windows archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist/stage | Out-Null
+          Copy-Item target/release/torproxy.exe dist/stage/torproxy.exe
+          Copy-Item README.md dist/stage/README.md
+          Copy-Item RELEASE_NOTES_0.2.0.md dist/stage/RELEASE_NOTES.txt
+          Copy-Item LICENSE dist/stage/LICENSE
+          @"
+          TorProxy RS 0.2.0 - Windows x86_64
+
+          1. Extract this archive.
+          2. Install a compatible Tor Expert Bundle separately. The Rust app
+             consumes the per-user TorProxy bundle/configuration layout.
+          3. Put tor.exe on PATH, set TORPROXY_TOR_EXECUTABLE, or select a saved
+             Tor executable in the shared Python TorProxy configuration.
+          4. Run torproxy.exe.
+
+          Built-in Snowflake/Meek presets require a TorProxy-managed x86_64
+          bundle with its .torproxy-verified.json marker, matching original
+          archive, and bundled pluggable transport. Custom PT records require
+          pluggable_transports/lyrebird.exe.
+
+          Proxy listeners are loopback-only. This prerelease does not modify
+          Windows system proxy settings and does not include sing-box TUN.
+          "@ | Set-Content dist/stage/INSTALL.txt
+          Compress-Archive -Path dist/stage/* -DestinationPath dist/TorProxy-RS-v0.2.0-windows-x86_64.zip -Force
+
+      - name: Verify package exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -lh dist/TorProxy-RS-v0.2.0-${{ matrix.platform }}.*
+
+      - name: Upload platform package
+        uses: actions/upload-artifact@v4
+        with:
+          name: TorProxy-RS-v0.2.0-${{ matrix.platform }}
+          path: dist/TorProxy-RS-v0.2.0-${{ matrix.platform }}.*
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub prerelease
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout pinned release notes
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+      - name: Download platform packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Verify platform packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s dist/TorProxy-RS-v0.2.0-windows-x86_64.zip
+          test -s dist/TorProxy-RS-v0.2.0-linux-x86_64.tar.gz
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum TorProxy-RS-v0.2.0-* > SHA256SUMS.txt
+      - name: Create GitHub prerelease
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.2.0
+          target_commitish: ${{ needs.prepare.outputs.source_sha }}
+          name: TorProxy RS v0.2.0 — Bridge Management Preview
+          body_path: RELEASE_NOTES_0.2.0.md
+          prerelease: true
+          draft: false
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/TorProxy-RS-v0.2.0-windows-x86_64.zip
+            dist/TorProxy-RS-v0.2.0-linux-x86_64.tar.gz
+            dist/SHA256SUMS.txt
