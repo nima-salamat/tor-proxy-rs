@@ -10,9 +10,7 @@ use std::collections::VecDeque;
 use thiserror::Error;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
-use torproxy_tor::{
-    TorLaunchConfig, TorLogLine, TorLogStream, TorProcess, TorStopReport,
-};
+use torproxy_tor::{TorLaunchConfig, TorLogLine, TorLogStream, TorProcess, TorStopReport};
 
 const COMMAND_CAPACITY: usize = 32;
 const MAX_RECENT_LOG_LINES: usize = 200;

@@ -58,14 +58,10 @@ impl SocksGatewayConfig {
         if !(1..=MAX_CONNECTIONS).contains(&self.max_connections) {
             return Err(GatewayError::InvalidConnectionLimit);
         }
-        if !(Duration::from_millis(100)..=Duration::from_secs(15))
-            .contains(&self.connect_timeout)
-        {
+        if !(Duration::from_millis(100)..=Duration::from_secs(15)).contains(&self.connect_timeout) {
             return Err(GatewayError::InvalidConnectTimeout);
         }
-        if !(Duration::from_secs(1)..=Duration::from_secs(60))
-            .contains(&self.shutdown_timeout)
-        {
+        if !(Duration::from_secs(1)..=Duration::from_secs(60)).contains(&self.shutdown_timeout) {
             return Err(GatewayError::InvalidShutdownTimeout);
         }
         Ok(())
@@ -185,9 +181,10 @@ impl SocksGateway {
     /// exceed the configured shutdown deadline.
     pub async fn shutdown(mut self) -> Result<GatewayShutdownReport, GatewayError> {
         let _ = self.cancel.send(true);
-        let task = self.task.take().ok_or_else(|| {
-            GatewayError::Task("gateway task was already consumed".to_owned())
-        })?;
+        let task = self
+            .task
+            .take()
+            .ok_or_else(|| GatewayError::Task("gateway task was already consumed".to_owned()))?;
 
         task.await
             .map_err(|error| GatewayError::Task(error.to_string()))?
@@ -316,8 +313,12 @@ async fn serve_client(
 
     match copy_bidirectional(&mut client, &mut upstream).await {
         Ok((uploaded, downloaded)) => {
-            metrics.uploaded_bytes.fetch_add(uploaded, Ordering::Relaxed);
-            metrics.downloaded_bytes.fetch_add(downloaded, Ordering::Relaxed);
+            metrics
+                .uploaded_bytes
+                .fetch_add(uploaded, Ordering::Relaxed);
+            metrics
+                .downloaded_bytes
+                .fetch_add(downloaded, Ordering::Relaxed);
         }
         Err(error) => {
             debug!(peer = %peer, error = %error, "SOCKS relay ended with an I/O error");
@@ -346,10 +347,7 @@ async fn read_socks_greeting(client: &mut TcpStream) -> Result<Vec<u8>, std::io:
     .await;
 
     result.map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            "SOCKS5 greeting timed out",
-        )
+        std::io::Error::new(std::io::ErrorKind::TimedOut, "SOCKS5 greeting timed out")
     })?
 }
 
@@ -362,8 +360,7 @@ async fn connect_tor_worker(
 
     for attempt in 0..workers.len() {
         let index = (start + attempt) % workers.len();
-        if let Ok(Ok(stream)) = timeout(connect_timeout, TcpStream::connect(workers[index])).await
-        {
+        if let Ok(Ok(stream)) = timeout(connect_timeout, TcpStream::connect(workers[index])).await {
             return Some(stream);
         }
     }
@@ -411,15 +408,27 @@ mod tests {
         let upstream_task = tokio::spawn(async move {
             let (mut stream, _) = upstream_listener.accept().await.expect("client accepted");
             let mut header = [0_u8; 2];
-            stream.read_exact(&mut header).await.expect("greeting header");
+            stream
+                .read_exact(&mut header)
+                .await
+                .expect("greeting header");
             assert_eq!(header, [0x05, 0x01]);
             let mut method = [0_u8; 1];
-            stream.read_exact(&mut method).await.expect("greeting method");
+            stream
+                .read_exact(&mut method)
+                .await
+                .expect("greeting method");
             assert_eq!(method, [0x00]);
-            stream.write_all(&[0x05, 0x00]).await.expect("method selected");
+            stream
+                .write_all(&[0x05, 0x00])
+                .await
+                .expect("method selected");
 
             let mut request = [0_u8; 10];
-            stream.read_exact(&mut request).await.expect("CONNECT request");
+            stream
+                .read_exact(&mut request)
+                .await
+                .expect("CONNECT request");
             assert_eq!(request[0..4], [0x05, 0x01, 0x00, 0x01]);
             stream
                 .write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0x00, 0x50])
@@ -427,16 +436,19 @@ mod tests {
                 .expect("CONNECT success");
 
             let mut payload = [0_u8; 4];
-            stream.read_exact(&mut payload).await.expect("client payload");
+            stream
+                .read_exact(&mut payload)
+                .await
+                .expect("client payload");
             assert_eq!(&payload, b"ping");
             stream.write_all(b"pong").await.expect("server payload");
         });
 
-        let config = SocksGatewayConfig::new(
-            SocketAddr::new(loopback(), 0),
-            vec![upstream_address],
-        );
-        let gateway = SocksGateway::start(config).await.expect("gateway should bind");
+        let config =
+            SocksGatewayConfig::new(SocketAddr::new(loopback(), 0), vec![upstream_address]);
+        let gateway = SocksGateway::start(config)
+            .await
+            .expect("gateway should bind");
         let mut client = TcpStream::connect(gateway.local_address())
             .await
             .expect("gateway should accept a client");
@@ -465,7 +477,10 @@ mod tests {
 
         client.write_all(b"ping").await.expect("payload");
         let mut payload = [0_u8; 4];
-        client.read_exact(&mut payload).await.expect("response payload");
+        client
+            .read_exact(&mut payload)
+            .await
+            .expect("response payload");
         assert_eq!(&payload, b"pong");
 
         drop(client);
@@ -482,16 +497,18 @@ mod tests {
         let unavailable = temporary.local_addr().expect("temporary address");
         drop(temporary);
 
-        let config = SocksGatewayConfig::new(
-            SocketAddr::new(loopback(), 0),
-            vec![unavailable],
-        );
-        let gateway = SocksGateway::start(config).await.expect("gateway should bind");
+        let config = SocksGatewayConfig::new(SocketAddr::new(loopback(), 0), vec![unavailable]);
+        let gateway = SocksGateway::start(config)
+            .await
+            .expect("gateway should bind");
         let mut client = TcpStream::connect(gateway.local_address())
             .await
             .expect("client should connect");
 
-        client.write_all(&[0x05, 0x01, 0x00]).await.expect("greeting");
+        client
+            .write_all(&[0x05, 0x01, 0x00])
+            .await
+            .expect("greeting");
         let mut response = [0_u8; 2];
         client
             .read_exact(&mut response)
