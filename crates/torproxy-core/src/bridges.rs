@@ -22,6 +22,12 @@ impl std::error::Error for BridgeParseError {}
 
 pub fn normalize_bridge_record(input: &str) -> Result<String, String> {
     let mut line = input.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.len() >= 2
+        && line.starts_with(['"', '\''])
+        && line.ends_with(['"', '\''])
+    {
+        line = line[1..line.len() - 1].trim().to_owned();
+    }
     if line.len() > 2_048 {
         return Err("A bridge record cannot exceed 2,048 bytes.".to_owned());
     }
@@ -41,9 +47,12 @@ pub fn normalize_bridge_record(input: &str) -> Result<String, String> {
             let authority = fields
                 .next()
                 .ok_or_else(|| "A transport bridge needs an address and port.".to_owned())?;
-            (first.to_ascii_lowercase(), authority.to_owned())
+            (
+                first.to_ascii_lowercase(),
+                authority.trim_matches(['"', '\'']).to_owned(),
+            )
         } else {
-            (String::new(), first.to_owned())
+            (String::new(), first.trim_matches(['"', '\'']).to_owned())
         };
     let mut tail: Vec<String> = fields.map(str::to_owned).collect();
 
@@ -52,13 +61,14 @@ pub fn normalize_bridge_record(input: &str) -> Result<String, String> {
 
     let mut cleaned = Vec::new();
     for token in tail.drain(..) {
-        if parse_authority(&token).is_ok() {
-            if token.eq_ignore_ascii_case(&canonical_authority) {
+        let candidate = token.trim_matches(['"', '\'']);
+        if parse_authority(candidate).is_ok() {
+            if candidate.eq_ignore_ascii_case(&canonical_authority) {
                 continue;
             }
             return Err("A bridge record contains a second, different address:port.".to_owned());
         }
-        cleaned.push(token);
+        cleaned.push(candidate.to_owned());
     }
 
     if transport.is_empty() {
@@ -188,27 +198,80 @@ fn parse_authority(authority: &str) -> Result<(String, u16), String> {
     Ok((host, port))
 }
 
+fn bridge_start_at(line: &str, offset: usize) -> bool {
+    let candidate = &line[offset..];
+    let candidate = if candidate.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("bridge ")) {
+        candidate[7..].trim_start()
+    } else {
+        candidate
+    };
+    let mut words = candidate.split_whitespace();
+    let Some(first) = words.next() else { return false };
+    let authority = if SUPPORTED_BRIDGE_TRANSPORTS
+        .contains(&first.trim_matches(['"', '\'']).to_ascii_lowercase().as_str())
+    {
+        let Some(authority) = words.next() else { return false };
+        authority
+    } else {
+        first
+    };
+    parse_authority(authority.trim_matches(['"', '\''])).is_ok()
+}
+
+fn split_bridge_candidates(line: &str) -> Vec<String> {
+    let mut starts = Vec::new();
+    for (offset, character) in line.char_indices() {
+        if offset != 0 && !line[..offset].chars().next_back().is_some_and(char::is_whitespace) {
+            continue;
+        }
+        if bridge_start_at(line, offset) {
+            starts.push(offset);
+        }
+    }
+    if starts.is_empty() {
+        return vec![line.trim_matches(|character: char| character.is_ascii_whitespace() || character == ',' || character == ';').to_owned()];
+    }
+
+    let mut chunks = Vec::new();
+    let prefix = line[..starts[0]].trim_matches(|character: char| {
+        character.is_ascii_whitespace() || character == ',' || character == ';'
+    });
+    if !prefix.is_empty() {
+        chunks.push(prefix.to_owned());
+    }
+    for (index, start) in starts.iter().enumerate() {
+        let end = starts.get(index + 1).copied().unwrap_or(line.len());
+        let chunk = line[*start..end].trim_matches(|character: char| {
+            character.is_ascii_whitespace() || character == ',' || character == ';'
+        });
+        if !chunk.is_empty() {
+            chunks.push(chunk.to_owned());
+        }
+    }
+    chunks
+}
+
 pub fn parse_bridge_text(input: &str) -> Result<Vec<String>, BridgeParseError> {
     let mut records = Vec::new();
     let mut seen = HashSet::new();
     let mut errors = Vec::new();
     let mut invalid_records = Vec::new();
+    let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
+    let mut item_number = 0usize;
 
-    for (index, raw) in input
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-        .lines()
-        .enumerate()
-    {
+    for raw in normalized.lines() {
         let mut line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if let Some(rest) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+        if let Some(rest) = line.strip_prefix("- ")
+            .or_else(|| line.strip_prefix("* "))
+            .or_else(|| line.strip_prefix("• "))
+        {
             line = rest.trim();
         } else {
             let bytes = line.as_bytes();
-            let ordinal_end = bytes.iter().position(|b| *b == b'.' || *b == b')');
+            let ordinal_end = bytes.iter().position(|byte| *byte == b'.' || *byte == b')');
             if let Some(end) = ordinal_end
                 && end > 0
                 && end <= 3
@@ -219,16 +282,23 @@ pub fn parse_bridge_text(input: &str) -> Result<Vec<String>, BridgeParseError> {
             }
         }
 
-        match normalize_bridge_record(line) {
-            Ok(record) => {
-                let key = record.to_ascii_lowercase();
-                if seen.insert(key) {
-                    records.push(record);
-                }
+        for candidate in split_bridge_candidates(line) {
+            let candidate = candidate.trim();
+            if candidate.is_empty() {
+                continue;
             }
-            Err(error) => {
-                errors.push(format!("Line {}: {error}", index + 1));
-                invalid_records.push(line.to_owned());
+            item_number += 1;
+            match normalize_bridge_record(candidate) {
+                Ok(record) => {
+                    let key = record.to_ascii_lowercase();
+                    if seen.insert(key) {
+                        records.push(record);
+                    }
+                }
+                Err(error) => {
+                    errors.push(format!("Item {item_number}: {error}"));
+                    invalid_records.push(candidate.to_owned());
+                }
             }
         }
     }
@@ -309,6 +379,30 @@ mod tests {
             normalize_bridge_record(&format!("[2001:0db8::1]:443 {FINGERPRINT}")).unwrap(),
             format!("[2001:db8::1]:443 {FINGERPRINT}")
         );
+    }
+
+    #[test]
+    fn accepts_quoted_ipv6_authorities_and_complete_quoted_records() {
+        let fingerprint = FINGERPRINT;
+        assert_eq!(
+            normalize_bridge_record(&format!("Bridge \"[2001:db8::1]:443\" {fingerprint}")).unwrap(),
+            format!("[2001:db8::1]:443 {fingerprint}")
+        );
+        assert_eq!(
+            normalize_bridge_record(&format!("\"obfs4 [2001:db8::1]:443 {fingerprint}\"")).unwrap(),
+            format!("obfs4 [2001:db8::1]:443 {fingerprint}")
+        );
+    }
+
+    #[test]
+    fn splits_concatenated_bridge_records_on_one_line() {
+        let text = format!(
+            "Bridge obfs4 198.51.100.8:443 {FINGERPRINT} Bridge snowflake 198.51.100.9:443 fingerprint={FINGERPRINT} url=https://front.example/"
+        );
+        let records = parse_bridge_text(&text).unwrap();
+        assert_eq!(records.len(), 2);
+        assert!(records[0].starts_with("obfs4 "));
+        assert!(records[1].starts_with("snowflake "));
     }
 
     #[test]

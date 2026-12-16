@@ -138,6 +138,12 @@ impl TorProcess {
         let torrc_path = write_torrc(&config, &data_directory)?;
 
         let mut command = Command::new(&executable);
+        if let Some(godebug) = webtunnel_godebug_override(
+            &config.bridges,
+            std::env::var("GODEBUG").ok().as_deref(),
+        ) {
+            command.env("GODEBUG", godebug);
+        }
         command
             .arg("-f")
             .arg(&torrc_path)
@@ -395,6 +401,36 @@ fn acquire_data_directory_lock(data_directory: &Path) -> Result<File, TorError> 
     writeln!(lock, "owner_pid={}", std::process::id())?;
     lock.sync_all()?;
     Ok(lock)
+}
+
+fn webtunnel_godebug_override(bridges: &[String], inherited: Option<&str>) -> Option<String> {
+    let uses_webtunnel = bridges.iter().any(|record| {
+        let fields: Vec<&str> = record.split_whitespace().collect();
+        if fields.first().is_some_and(|name| name.eq_ignore_ascii_case("webtunnel")) {
+            return true;
+        }
+        let option_names: Vec<&str> = fields.iter().filter_map(|field| {
+            field.split_once('=').map(|(key, _)| key)
+        }).collect();
+        option_names.iter().any(|key| key.eq_ignore_ascii_case("url"))
+            && option_names.iter().any(|key| key.eq_ignore_ascii_case("ver"))
+    });
+    if !uses_webtunnel {
+        return None;
+    }
+
+    let mut entries: Vec<String> = inherited.unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .filter(|entry| {
+            !entry.split_once('=')
+                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("tlssecpmlkem"))
+        })
+        .map(str::to_owned)
+        .collect();
+    entries.push("tlssecpmlkem=0".to_owned());
+    Some(entries.join(","))
 }
 
 fn write_torrc(config: &TorLaunchConfig, data_directory: &Path) -> Result<PathBuf, TorError> {
@@ -743,6 +779,23 @@ mod tests {
         let line = receiver.try_recv().expect("log line should be delivered");
         assert!(line.line.ends_with("…[line truncated]"));
     }
+    #[test]
+    fn webtunnel_child_environment_matches_python_without_mutating_parent() {
+        let bridges = vec![
+            "webtunnel 198.51.100.8:443 fingerprint=0123456789ABCDEF0123456789ABCDEF01234567 url=https://front.example/tunnel ver=0.0.1".to_owned(),
+        ];
+        let result = super::webtunnel_godebug_override(
+            &bridges,
+            Some("netdns=go,tlssecpmlkem=1,tracebacklabels=1"),
+        ).unwrap();
+        assert_eq!(result, "netdns=go,tracebacklabels=1,tlssecpmlkem=0");
+
+        let non_webtunnel = vec![
+            "obfs4 198.51.100.8:443 0123456789ABCDEF0123456789ABCDEF01234567".to_owned(),
+        ];
+        assert!(super::webtunnel_godebug_override(&non_webtunnel, Some("tlssecpmlkem=1")).is_none());
+    }
+
     #[test]
     fn webtunnel_bridge_torrc_uses_lyrebird_and_python_tls_compatibility() {
         let root =
