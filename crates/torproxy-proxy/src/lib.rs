@@ -1,6 +1,3 @@
-mod http;
-pub use http::{HttpProxy, HttpProxyConfig, HttpProxyError, HttpProxyMetricsSnapshot, HttpProxyShutdownReport};
-
 //! Stable loopback SOCKS5 gateway in front of one or more managed Tor workers.
 //!
 //! The gateway only connects to configured loopback Tor SOCKS endpoints. It
@@ -526,3 +523,6 @@ mod tests {
         assert_eq!(metrics.rejected_connections, 1);
     }
 }
+
+mod http;
+pub use http::{HttpProxy, HttpProxyConfig, HttpProxyError, HttpProxyMetricsSnapshot, HttpProxyShutdownReport};
