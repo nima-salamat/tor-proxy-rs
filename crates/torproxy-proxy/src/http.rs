@@ -741,19 +741,20 @@ async fn copy_chunked_body(
     loop {
         let size_line = read_crlf_line(client, 8 * 1024).await?;
         let size_text = &size_line[..size_line.len() - 2];
-        let size_token = size_text.split(|byte| *byte == b';').next().unwrap_or_default();
+        let size_token = size_text
+            .split(|byte| *byte == b';')
+            .next()
+            .unwrap_or_default();
         if size_token.is_empty() || !size_token.iter().all(u8::is_ascii_hexdigit) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "HTTP chunk size is invalid",
             ));
         }
-        let size_text = std::str::from_utf8(size_token).map_err(|error| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, error)
-        })?;
-        let chunk_size = u64::from_str_radix(size_text, 16).map_err(|error| {
-            std::io::Error::new(std::io::ErrorKind::InvalidData, error)
-        })?;
+        let size_text = std::str::from_utf8(size_token)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let chunk_size = u64::from_str_radix(size_text, 16)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
 
         upstream.write_all(&size_line).await?;
         forwarded_bytes = forwarded_bytes.saturating_add(size_line.len() as u64);
@@ -1006,8 +1007,7 @@ mod tests {
 
     #[test]
     fn rejects_unsupported_transfer_encoding() {
-        let request =
-            b"POST http://example.com/upload HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n";
+        let request = b"POST http://example.com/upload HTTP/1.1\r\nTransfer-Encoding: gzip\r\n\r\n";
         assert!(parse_request(request).is_err());
     }
 
