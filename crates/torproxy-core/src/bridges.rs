@@ -49,10 +49,17 @@ pub fn normalize_bridge_record(input: &str) -> Result<String, String> {
                 .ok_or_else(|| "A transport bridge needs an address and port.".to_owned())?;
             (
                 first.to_ascii_lowercase(),
-                authority.trim_matches(|character| character == '"' || character == '\'').to_owned(),
+                authority
+                    .trim_matches(|character| character == '"' || character == '\'')
+                    .to_owned(),
             )
         } else {
-            (String::new(), first.trim_matches(|character| character == '"' || character == '\'').to_owned())
+            (
+                String::new(),
+                first
+                    .trim_matches(|character| character == '"' || character == '\'')
+                    .to_owned(),
+            )
         };
     let mut tail: Vec<String> = fields.map(str::to_owned).collect();
 
@@ -208,8 +215,7 @@ fn bridge_start_end(line: &str, offset: usize) -> Option<usize> {
     }
     let mut fields = candidate.split_whitespace();
     let first = fields.next()?;
-    let is_transport = SUPPORTED_BRIDGE_TRANSPORTS
-        .contains(&first.to_ascii_lowercase().as_str());
+    let is_transport = SUPPORTED_BRIDGE_TRANSPORTS.contains(&first.to_ascii_lowercase().as_str());
     if !has_torrc_prefix && !is_transport {
         // A bare standard bridge address is valid as a whole record, but
         // cannot unambiguously start another record inside an argument tail.
@@ -429,17 +435,14 @@ mod tests {
 
     #[test]
     fn splits_ordinary_direct_bridge_records_only_with_torrc_prefixes() {
-        let text = format!(
-            "Bridge 198.51.100.8:443 {FINGERPRINT} Bridge 198.51.100.9:443 {FINGERPRINT}"
-        );
+        let text =
+            format!("Bridge 198.51.100.8:443 {FINGERPRINT} Bridge 198.51.100.9:443 {FINGERPRINT}");
         let records = parse_bridge_text(&text).unwrap();
         assert_eq!(records.len(), 2);
         assert!(records[0].starts_with("198.51.100.8:443 "));
         assert!(records[1].starts_with("198.51.100.9:443 "));
 
-        let ambiguous = format!(
-            "198.51.100.8:443 {FINGERPRINT} 198.51.100.9:443 {FINGERPRINT}"
-        );
+        let ambiguous = format!("198.51.100.8:443 {FINGERPRINT} 198.51.100.9:443 {FINGERPRINT}");
         assert!(parse_bridge_text(&ambiguous).is_err());
     }
 
