@@ -394,9 +394,11 @@ impl TorProxyApp {
                 ui.vertical_centered(|ui| {
                     ui.label(RichText::new("No runtime events yet").strong());
                     ui.label(
-                        RichText::new("Tor process and proxy events will appear here as they are collected.")
-                            .size(10.0)
-                            .color(ui.visuals().weak_text_color()),
+                        RichText::new(
+                            "Tor process and proxy events will appear here as they are collected.",
+                        )
+                        .size(10.0)
+                        .color(ui.visuals().weak_text_color()),
                     );
                 });
                 ui.add_space(9.0);
@@ -606,13 +608,7 @@ impl eframe::App for TorProxyApp {
     }
 }
 
-fn stat_card(
-    ui: &mut egui::Ui,
-    title: &str,
-    value: &str,
-    subtitle: &str,
-    accent: Color32,
-) {
+fn stat_card(ui: &mut egui::Ui, title: &str, value: &str, subtitle: &str, accent: Color32) {
     egui::Frame::group(ui.style()).show(ui, |ui| {
         ui.set_min_height(88.0);
         ui.horizontal(|ui| {
@@ -779,7 +775,11 @@ fn traffic_timeline_card(ui: &mut egui::Ui) {
                 );
             });
         });
-        draw_empty_chart(ui, 92.0, "Traffic history will appear when accounting is enabled");
+        draw_empty_chart(
+            ui,
+            92.0,
+            "Traffic history will appear when accounting is enabled",
+        );
     });
 }
 
@@ -813,10 +813,7 @@ fn draw_empty_chart(ui: &mut egui::Ui, height: f32, message: &str) {
     for step in 0..4 {
         let y = plot.top() + plot.height() * step as f32 / 3.0;
         painter.line_segment(
-            [
-                egui::pos2(plot.left(), y),
-                egui::pos2(plot.right(), y),
-            ],
+            [egui::pos2(plot.left(), y), egui::pos2(plot.right(), y)],
             egui::Stroke::new(1.0, grid),
         );
     }
@@ -833,7 +830,9 @@ fn draw_empty_chart(ui: &mut egui::Ui, height: f32, message: &str) {
 fn connection_state_color(state: &ConnectionState) -> Color32 {
     match state {
         ConnectionState::Ready { tor_verified: true } => Color32::from_rgb(86, 190, 132),
-        ConnectionState::Ready { tor_verified: false } => Color32::from_rgb(91, 166, 244),
+        ConnectionState::Ready {
+            tor_verified: false,
+        } => Color32::from_rgb(91, 166, 244),
         ConnectionState::Failed { .. } => Color32::from_rgb(238, 106, 112),
         ConnectionState::Stopped
         | ConnectionState::Starting
