@@ -799,7 +799,7 @@ fn emit_log_line(
 #[cfg(test)]
 mod tests {
     use super::{emit_log_line, torrc_quote, write_torrc};
-    use crate::{TorLaunchConfig, TorLogStream};
+    use crate::{BuiltinBridge, TorLaunchConfig, TorLogStream};
     use std::fs;
     use std::path::Path;
     use tokio::sync::broadcast;
@@ -844,6 +844,44 @@ mod tests {
         assert!(
             super::webtunnel_godebug_override(&non_webtunnel, Some("tlssecpmlkem=1")).is_none()
         );
+    }
+
+    #[test]
+    fn builtin_torrc_uses_exact_bundle_protocol_and_arguments() {
+        let root = std::env::temp_dir().join(format!(
+            "torproxy-builtin-torrc-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let plugin_directory = root.join("pluggable_transports");
+        fs::create_dir_all(&plugin_directory).unwrap();
+        let executable = plugin_directory.join(if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" });
+        fs::write(&executable, b"verified test transport").unwrap();
+
+        let record = "snowflake 192.0.2.3:80 fingerprint=0123456789ABCDEF0123456789ABCDEF01234567 url=https://front.example/";
+        let mut config = TorLaunchConfig::new("tor", root.join("data"), 19_165, 19_166);
+        config.bridges = vec![record.to_owned()];
+        config.builtin_bridge_preset = Some("snowflake".to_owned());
+        config.transport_executable = Some(executable.clone());
+        config.builtin_bridge_config = Some(BuiltinBridge {
+            transport: "snowflake".to_owned(),
+            records: vec![record.to_owned()],
+            executable: executable.clone(),
+            protocols: "snowflake".to_owned(),
+            arguments: vec!["--log-file".to_owned(), "transport.log".to_owned()],
+        });
+
+        let torrc = write_torrc(&config, &root.join("data"))
+            .expect("built-in Tor configuration should be written");
+        let contents = fs::read_to_string(&torrc).unwrap();
+        assert!(contents.contains(&format!(
+            "ClientTransportPlugin snowflake exec {} --log-file transport.log",
+            transport_exec_path(&executable).unwrap()
+        )));
+        assert!(contents.contains(&format!("Bridge {record}")));
+        assert!(!contents.contains("ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel"));
+
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]
