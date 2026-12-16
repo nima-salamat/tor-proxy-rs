@@ -335,7 +335,7 @@ impl TorProxyApp {
                         "{worker_count} Tor worker(s) bootstrapped. Independent Tor egress verification is running."
                     ),
                 }
-            },
+            }
             RuntimeState::Ready {
                 worker_count,
                 exit_ip,
@@ -540,24 +540,28 @@ impl TorProxyApp {
                     "Process and ControlPort status",
                 );
                 ui.add_space(8.0);
-                let (verification_status, verification_detail) =
-                    match &self.runtime_snapshot.state {
-                        RuntimeState::Ready { exit_ip, .. } => (
-                            "Verified",
-                            format!("Tor exit address: {exit_ip}"),
-                        ),
-                        RuntimeState::BootstrappedUnverified { .. } => {
-                            match self.runtime_snapshot.verification_error.as_deref() {
-                                Some(error) => ("Failed", format!("Egress verification failed: {error}")),
-                                None => (
-                                    "Checking",
-                                    "Independent Tor egress check is in progress".to_owned(),
-                                ),
+                let (verification_status, verification_detail) = match &self.runtime_snapshot.state
+                {
+                    RuntimeState::Ready { exit_ip, .. } => {
+                        ("Verified", format!("Tor exit address: {exit_ip}"))
+                    }
+                    RuntimeState::BootstrappedUnverified { .. } => {
+                        match self.runtime_snapshot.verification_error.as_deref() {
+                            Some(error) => {
+                                ("Failed", format!("Egress verification failed: {error}"))
                             }
+                            None => (
+                                "Checking",
+                                "Independent Tor egress check is in progress".to_owned(),
+                            ),
                         }
-                        RuntimeState::Failed { reason } => ("Failed", reason.clone()),
-                        _ => ("Inactive", "No Tor egress verification is active".to_owned()),
-                    };
+                    }
+                    RuntimeState::Failed { reason } => ("Failed", reason.clone()),
+                    _ => (
+                        "Inactive",
+                        "No Tor egress verification is active".to_owned(),
+                    ),
+                };
                 runtime_metric_card(
                     ui,
                     "NETWORK VERIFICATION",
@@ -1321,5 +1325,3 @@ impl Drop for TorProxyApp {
         let _ = self.async_runtime.block_on(self.runtime_handle.shutdown());
     }
 }
-
-
