@@ -473,10 +473,7 @@ async fn run_actor(
                 }
             }
             ActorEvent::Command(Some(RuntimeCommand::Shutdown { response })) => {
-                cancel_verification(
-                    &mut verification_task,
-                    &mut pending_verification_response,
-                );
+                cancel_verification(&mut verification_task, &mut pending_verification_response);
                 set_state(&snapshot, RuntimeState::Stopping);
                 let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                 set_gateway_metrics(&snapshot, None);
@@ -491,10 +488,7 @@ async fn run_actor(
                 return;
             }
             ActorEvent::Command(None) => {
-                cancel_verification(
-                    &mut verification_task,
-                    &mut pending_verification_response,
-                );
+                cancel_verification(&mut verification_task, &mut pending_verification_response);
                 let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                 set_gateway_metrics(&snapshot, None);
                 set_http_metrics(&snapshot, None);

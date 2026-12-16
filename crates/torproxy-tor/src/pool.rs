@@ -11,10 +11,14 @@ use crate::{TorLaunchConfig, TorLogLine, TorProcess, TorStartReport, TorStopRepo
 const MAX_TOR_WORKERS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TorPoolStartReport { pub workers: Vec<TorStartReport> }
+pub struct TorPoolStartReport {
+    pub workers: Vec<TorStartReport>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TorPoolStopReport { pub workers: Vec<TorStopReport> }
+pub struct TorPoolStopReport {
+    pub workers: Vec<TorStopReport>,
+}
 
 #[derive(Debug, Error)]
 pub enum TorPoolError {
@@ -29,9 +33,16 @@ pub enum TorPoolError {
     #[error("A Tor worker DataDirectory cannot be a symbolic link: {0}")]
     DataDirectorySymlink(PathBuf),
     #[error("Tor worker {index} startup was cancelled; rollback errors: {rollback_errors:?}")]
-    StartupCancelled { index: usize, rollback_errors: Vec<String> },
+    StartupCancelled {
+        index: usize,
+        rollback_errors: Vec<String>,
+    },
     #[error("Tor worker {index} failed to start: {reason}; rollback errors: {rollback_errors:?}")]
-    WorkerStart { index: usize, reason: String, rollback_errors: Vec<String> },
+    WorkerStart {
+        index: usize,
+        reason: String,
+        rollback_errors: Vec<String>,
+    },
     #[error("Could not query a managed Tor worker: {0}")]
     ProcessStatus(String),
     #[error("Could not stop every owned Tor worker: {0:?}")]
@@ -70,14 +81,20 @@ impl TorProcessPool {
         for (index, config) in configs.into_iter().enumerate() {
             if *cancel.borrow() {
                 let rollback_errors = rollback_workers(&mut workers).await;
-                return Err(TorPoolError::StartupCancelled { index: index + 1, rollback_errors });
+                return Err(TorPoolError::StartupCancelled {
+                    index: index + 1,
+                    rollback_errors,
+                });
             }
 
             match TorProcess::start_with_cancel(config, cancel.clone()).await {
                 Ok(worker) => workers.push(worker),
                 Err(crate::TorError::Cancelled) => {
                     let rollback_errors = rollback_workers(&mut workers).await;
-                    return Err(TorPoolError::StartupCancelled { index: index + 1, rollback_errors });
+                    return Err(TorPoolError::StartupCancelled {
+                        index: index + 1,
+                        rollback_errors,
+                    });
                 }
                 Err(error) => {
                     let rollback_errors = rollback_workers(&mut workers).await;
@@ -91,29 +108,50 @@ impl TorProcessPool {
         }
 
         let start_report = TorPoolStartReport {
-            workers: workers.iter().map(|worker| worker.start_report().clone()).collect(),
+            workers: workers
+                .iter()
+                .map(|worker| worker.start_report().clone())
+                .collect(),
         };
-        Ok(Self { workers, start_report })
+        Ok(Self {
+            workers,
+            start_report,
+        })
     }
 
-    pub fn len(&self) -> usize { self.workers.len() }
-    pub fn is_empty(&self) -> bool { self.workers.is_empty() }
-    pub fn start_report(&self) -> &TorPoolStartReport { &self.start_report }
+    pub fn len(&self) -> usize {
+        self.workers.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.workers.is_empty()
+    }
+    pub fn start_report(&self) -> &TorPoolStartReport {
+        &self.start_report
+    }
 
     pub fn socks_addresses(&self) -> Vec<String> {
-        self.start_report.workers.iter().map(|worker| worker.socks_address.clone()).collect()
+        self.start_report
+            .workers
+            .iter()
+            .map(|worker| worker.socks_address.clone())
+            .collect()
     }
 
     pub fn subscribe_logs(&self) -> Vec<(usize, broadcast::Receiver<TorLogLine>)> {
-        self.workers.iter().enumerate()
+        self.workers
+            .iter()
+            .enumerate()
             .map(|(index, worker)| (index + 1, worker.subscribe_logs()))
             .collect()
     }
 
     pub async fn is_running(&mut self) -> Result<bool, TorPoolError> {
         for worker in &mut self.workers {
-            if !worker.is_running().await
-                .map_err(|error| TorPoolError::ProcessStatus(error.to_string()))? {
+            if !worker
+                .is_running()
+                .await
+                .map_err(|error| TorPoolError::ProcessStatus(error.to_string()))?
+            {
                 return Ok(false);
             }
         }
@@ -127,7 +165,11 @@ impl TorProcessPool {
                 failures.push(format!("worker {}: {error}", index + 1));
             }
         }
-        if failures.is_empty() { Ok(()) } else { Err(TorPoolError::IdentityFailures(failures)) }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(TorPoolError::IdentityFailures(failures))
+        }
     }
 
     /// Stop every owned process in reverse startup order, continuing after a
@@ -155,7 +197,9 @@ fn normalize_path(path: &Path) -> PathBuf {
     for component in path.components() {
         match component {
             Component::CurDir => {}
-            Component::ParentDir => { normalized.pop(); }
+            Component::ParentDir => {
+                normalized.pop();
+            }
             other => normalized.push(other.as_os_str()),
         }
     }
@@ -166,7 +210,9 @@ fn data_directory_key(path: &Path) -> Result<String, String> {
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir().map_err(|error| error.to_string())?.join(path)
+        std::env::current_dir()
+            .map_err(|error| error.to_string())?
+            .join(path)
     };
     let normalized = normalize_path(&absolute);
     #[cfg(windows)]
@@ -184,21 +230,32 @@ fn validate_pool_configs(configs: &[TorLaunchConfig]) -> Result<(), TorPoolError
     let mut data_directories = HashSet::new();
 
     for (index, config) in configs.iter().enumerate() {
-        config.validate().map_err(|error| TorPoolError::InvalidWorkerConfiguration {
-            index: index + 1,
-            reason: error.to_string(),
-        })?;
+        config
+            .validate()
+            .map_err(|error| TorPoolError::InvalidWorkerConfiguration {
+                index: index + 1,
+                reason: error.to_string(),
+            })?;
         if !listener_ports.insert(config.socks_port)
             || !listener_ports.insert(config.control_port)
-            || config.dns_port.is_some_and(|port| !listener_ports.insert(port)) {
+            || config
+                .dns_port
+                .is_some_and(|port| !listener_ports.insert(port))
+        {
             return Err(TorPoolError::DuplicateListenerPort);
         }
         if let Ok(metadata) = std::fs::symlink_metadata(&config.data_directory)
-            && metadata.file_type().is_symlink() {
-            return Err(TorPoolError::DataDirectorySymlink(config.data_directory.clone()));
+            && metadata.file_type().is_symlink()
+        {
+            return Err(TorPoolError::DataDirectorySymlink(
+                config.data_directory.clone(),
+            ));
         }
         let key = data_directory_key(&config.data_directory).map_err(|reason| {
-            TorPoolError::InvalidWorkerConfiguration { index: index + 1, reason }
+            TorPoolError::InvalidWorkerConfiguration {
+                index: index + 1,
+                reason,
+            }
         })?;
         if !data_directories.insert(key) {
             return Err(TorPoolError::DuplicateDataDirectory);
@@ -210,7 +267,9 @@ fn validate_pool_configs(configs: &[TorLaunchConfig]) -> Result<(), TorPoolError
 async fn rollback_workers(workers: &mut Vec<TorProcess>) -> Vec<String> {
     let mut errors = Vec::new();
     while let Some(worker) = workers.pop() {
-        if let Err(error) = worker.stop().await { errors.push(error.to_string()); }
+        if let Err(error) = worker.stop().await {
+            errors.push(error.to_string());
+        }
     }
     errors
 }
@@ -236,7 +295,10 @@ mod tests {
 
     #[test]
     fn pool_rejects_zero_or_more_than_four_workers() {
-        assert!(matches!(validate_pool_configs(&[]), Err(TorPoolError::InvalidWorkerCount)));
+        assert!(matches!(
+            validate_pool_configs(&[]),
+            Err(TorPoolError::InvalidWorkerCount)
+        ));
         assert!(matches!(
             validate_pool_configs(&[config(0), config(1), config(2), config(3), config(4)]),
             Err(TorPoolError::InvalidWorkerCount)
@@ -248,7 +310,10 @@ mod tests {
         let first = config(0);
         let mut second = config(1);
         second.control_port = first.socks_port;
-        assert!(matches!(validate_pool_configs(&[first, second]), Err(TorPoolError::DuplicateListenerPort)));
+        assert!(matches!(
+            validate_pool_configs(&[first, second]),
+            Err(TorPoolError::DuplicateListenerPort)
+        ));
     }
 
     #[test]
@@ -256,7 +321,10 @@ mod tests {
         let first = config(0);
         let mut second = config(1);
         second.data_directory = first.data_directory.clone();
-        assert!(matches!(validate_pool_configs(&[first, second]), Err(TorPoolError::DuplicateDataDirectory)));
+        assert!(matches!(
+            validate_pool_configs(&[first, second]),
+            Err(TorPoolError::DuplicateDataDirectory)
+        ));
     }
 
     #[test]
@@ -269,6 +337,12 @@ mod tests {
 
     #[test]
     fn cancellation_is_reported_as_a_distinct_error() {
-        assert!(TorPoolError::StartupCancelled { index: 1, rollback_errors: vec![] }.is_cancelled());
+        assert!(
+            TorPoolError::StartupCancelled {
+                index: 1,
+                rollback_errors: vec![]
+            }
+            .is_cancelled()
+        );
     }
 }
