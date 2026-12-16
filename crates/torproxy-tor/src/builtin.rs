@@ -65,97 +65,8 @@ pub fn load_builtin_bridge(
     let executable = tor_executable
         .canonicalize()
         .map_err(|_| BuiltinBridgeError::IncompatibleBundle)?;
-    let tor_dir = executable
-        .parent()
-        .ok_or(BuiltinBridgeError::IncompatibleBundle)?;
-    let root = tor_dir
-        .parent()
-        .ok_or(BuiltinBridgeError::IncompatibleBundle)?
-        .to_path_buf();
-
-    if tor_dir.file_name().and_then(|name| name.to_str()) != Some("tor")
-        || executable.file_name().and_then(|name| name.to_str())
-            != Some(if cfg!(windows) { "tor.exe" } else { "tor" })
-        || !root.is_dir()
-    {
-        return Err(BuiltinBridgeError::IncompatibleBundle);
-    }
-
-    let platform = if cfg!(windows) { "windows" } else { "linux" };
-    let architecture = std::env::consts::ARCH;
-    if architecture != "x86_64"
-        || !root.file_name().and_then(|name| name.to_str()).is_some_and(|name| {
-            name.starts_with(&format!("tor-expert-bundle-{platform}-{architecture}-"))
-        })
-    {
-        return Err(BuiltinBridgeError::IncompatibleBundle);
-    }
-
-    let marker_path = root.join(".torproxy-verified.json");
-    let marker_bytes = read_limited_file(&marker_path, MAX_CONFIG_BYTES)
-        .map_err(|_| BuiltinBridgeError::InvalidMarker)?;
-    let marker: Value = serde_json::from_slice(&marker_bytes)
-        .map_err(|_| BuiltinBridgeError::InvalidMarker)?;
-    let method = marker
-        .get("verification_method")
-        .and_then(Value::as_str)
-        .unwrap_or("openpgp");
-    let signature_verified = marker
-        .get("signature_verified")
-        .and_then(Value::as_bool)
-        .ok_or(BuiltinBridgeError::InvalidMarker)?;
-    let provenance_is_trusted = (signature_verified && method == "openpgp")
-        || (!signature_verified && method == "https_only");
-    let expected_digest = marker
-        .get("archive_sha256")
-        .and_then(Value::as_str)
-        .filter(|value| {
-            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
-        .ok_or(BuiltinBridgeError::InvalidMarker)?
-        .to_ascii_lowercase();
-
-    if !provenance_is_trusted {
-        return Err(BuiltinBridgeError::UnverifiedBundle);
-    }
-
-    let archive_name = format!(
-        "{}.tar.gz",
-        root.file_name()
-            .and_then(|name| name.to_str())
-            .ok_or(BuiltinBridgeError::InvalidArchive)?
-    );
-    let archive_path = root.with_file_name(archive_name);
-    let archive_metadata = archive_path
-        .symlink_metadata()
-        .map_err(|_| BuiltinBridgeError::InvalidArchive)?;
-    if archive_metadata.file_type().is_symlink()
-        || !archive_metadata.is_file()
-        || archive_metadata.len() == 0
-        || archive_metadata.len() > MAX_BUNDLE_BYTES
-    {
-        return Err(BuiltinBridgeError::InvalidArchive);
-    }
-    if signature_verified {
-        let signature = archive_path.with_file_name(format!(
-            "{}.asc",
-            archive_path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .ok_or(BuiltinBridgeError::InvalidArchive)?
-        ));
-        let signature_metadata = signature
-            .symlink_metadata()
-            .map_err(|_| BuiltinBridgeError::InvalidMarker)?;
-        if signature_metadata.file_type().is_symlink() || !signature_metadata.is_file() {
-            return Err(BuiltinBridgeError::InvalidMarker);
-        }
-    }
-
-    let archive_digest = digest_file(&archive_path)?;
-    if format!("{:x}", archive_digest) != expected_digest {
-        return Err(BuiltinBridgeError::ArchiveDigestMismatch);
-    }
+    let archive_path = verified_bundle_archive(&executable, true)?
+        .ok_or(BuiltinBridgeError::UnverifiedBundle)?;
 
     let manifest_bytes = read_archive_member(&archive_path, PT_CONFIG, MAX_CONFIG_BYTES)?;
     let manifest: Value = serde_json::from_slice(&manifest_bytes)?;
@@ -267,6 +178,131 @@ pub fn load_builtin_bridge(
         arguments,
     })
 }
+
+
+/// Verify any managed Expert Bundle before a Tor process is launched.
+/// Explicit external Tor binaries remain supported and return Ok without a
+/// bundle check, matching the Python application's external-path behavior.
+pub fn verify_managed_bundle(tor_executable: &Path) -> Result<(), BuiltinBridgeError> {
+    let executable = tor_executable
+        .canonicalize()
+        .map_err(|_| BuiltinBridgeError::IncompatibleBundle)?;
+    let _ = verified_bundle_archive(&executable, false)?;
+    Ok(())
+}
+
+fn verified_bundle_archive(
+    executable: &Path,
+    require_trusted_provenance: bool,
+) -> Result<Option<PathBuf>, BuiltinBridgeError> {
+    let name = if cfg!(windows) { "tor.exe" } else { "tor" };
+    let mut cursor = executable.parent();
+    let mut managed_root = None;
+    while let Some(directory) = cursor {
+        if directory
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| value.starts_with("tor-expert-bundle-"))
+        {
+            managed_root = Some(directory.to_path_buf());
+            break;
+        }
+        cursor = directory.parent();
+    }
+    let Some(root) = managed_root else {
+        return Ok(None);
+    };
+
+    let platform = if cfg!(windows) { "windows" } else { "linux" };
+    let architecture = std::env::consts::ARCH;
+    if architecture != "x86_64"
+        || !root.file_name().and_then(|value| value.to_str()).is_some_and(|value| {
+            value.starts_with(&format!("tor-expert-bundle-{platform}-{architecture}-"))
+        })
+    {
+        return Err(BuiltinBridgeError::IncompatibleBundle);
+    }
+
+    let canonical_root = root
+        .canonicalize()
+        .map_err(|_| BuiltinBridgeError::IncompatibleBundle)?;
+    let expected_executable = canonical_root.join("tor").join(name);
+    if executable != expected_executable {
+        return Err(BuiltinBridgeError::IncompatibleBundle);
+    }
+
+    let marker_path = canonical_root.join(".torproxy-verified.json");
+    let marker_bytes = read_limited_file(&marker_path, MAX_CONFIG_BYTES)
+        .map_err(|_| BuiltinBridgeError::InvalidMarker)?;
+    let marker: Value = serde_json::from_slice(&marker_bytes)
+        .map_err(|_| BuiltinBridgeError::InvalidMarker)?;
+    let method = marker
+        .get("verification_method")
+        .and_then(Value::as_str)
+        .unwrap_or("openpgp");
+    let signature_verified = marker
+        .get("signature_verified")
+        .and_then(Value::as_bool)
+        .ok_or(BuiltinBridgeError::InvalidMarker)?;
+    let provenance_is_valid = (signature_verified && method == "openpgp")
+        || (!signature_verified && matches!(method, "https_only" | "local_unverified"));
+    if !provenance_is_valid {
+        return Err(BuiltinBridgeError::InvalidMarker);
+    }
+    if require_trusted_provenance && method == "local_unverified" {
+        return Err(BuiltinBridgeError::UnverifiedBundle);
+    }
+
+    let expected_digest = marker
+        .get("archive_sha256")
+        .and_then(Value::as_str)
+        .filter(|value| {
+            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+        .ok_or(BuiltinBridgeError::InvalidMarker)?
+        .to_ascii_lowercase();
+
+    let archive_name = format!(
+        "{}.tar.gz",
+        canonical_root
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or(BuiltinBridgeError::InvalidArchive)?
+    );
+    let archive_path = canonical_root.with_file_name(archive_name);
+    let archive_metadata = archive_path
+        .symlink_metadata()
+        .map_err(|_| BuiltinBridgeError::InvalidArchive)?;
+    if archive_metadata.file_type().is_symlink()
+        || !archive_metadata.is_file()
+        || archive_metadata.len() == 0
+        || archive_metadata.len() > MAX_BUNDLE_BYTES
+    {
+        return Err(BuiltinBridgeError::InvalidArchive);
+    }
+    if signature_verified {
+        let signature = archive_path.with_file_name(format!(
+            "{}.asc",
+            archive_path
+                .file_name()
+                .and_then(|value| value.to_str())
+                .ok_or(BuiltinBridgeError::InvalidArchive)?
+        ));
+        let signature_metadata = signature
+            .symlink_metadata()
+            .map_err(|_| BuiltinBridgeError::InvalidMarker)?;
+        if signature_metadata.file_type().is_symlink() || !signature_metadata.is_file() {
+            return Err(BuiltinBridgeError::InvalidMarker);
+        }
+    }
+
+    let archive_digest = digest_file(&archive_path)?;
+    if format!("{:x}", archive_digest) != expected_digest {
+        return Err(BuiltinBridgeError::ArchiveDigestMismatch);
+    }
+    Ok(Some(archive_path))
+}
+
 
 fn read_limited_file(path: &Path, max_size: u64) -> Result<Vec<u8>, std::io::Error> {
     let metadata = path.symlink_metadata()?;
