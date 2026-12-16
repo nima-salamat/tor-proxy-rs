@@ -179,6 +179,8 @@ pub enum TorConfigError {
     InvalidBuiltinBridgePreset,
     #[error("the built-in bridge preset has not been resolved from a verified Expert Bundle")]
     MissingBuiltinBridgeConfig,
+    #[error("the supplied built-in bridge configuration is inconsistent")]
+    InvalidBuiltinBridgeConfig,
     #[error("a built-in bridge configuration was supplied without selecting a preset")]
     UnexpectedBuiltinBridgeConfig,
     #[error("WebTunnel SNI must be a valid DNS hostname")]
