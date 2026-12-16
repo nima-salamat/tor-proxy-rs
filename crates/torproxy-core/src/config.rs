@@ -114,7 +114,9 @@ impl AppConfig {
             return Err(ConfigError::InvalidBridgeMode(self.bridge_mode.clone()));
         }
         if !matches!(self.builtin_bridge.as_str(), "snowflake" | "meek") {
-            return Err(ConfigError::InvalidBuiltinBridge(self.builtin_bridge.clone()));
+            return Err(ConfigError::InvalidBuiltinBridge(
+                self.builtin_bridge.clone(),
+            ));
         }
         if !BRIDGE_PROFILES.contains(&self.bridge_transport.as_str()) {
             return Err(ConfigError::InvalidBridgeTransport(
@@ -445,7 +447,9 @@ impl SharedConfigStore {
                         reason: format!("bridge_profiles.{transport} is too large"),
                     });
                 }
-                config.bridge_profiles.insert(transport.clone(), text.to_owned());
+                config
+                    .bridge_profiles
+                    .insert(transport.clone(), text.to_owned());
             }
         }
 
@@ -461,10 +465,9 @@ impl SharedConfigStore {
                 .unwrap_or_default();
         }
         if !raw.contains_key("bridge_profiles") || !saved_bridges.is_empty() {
-            config.bridge_profiles.insert(
-                config.bridge_transport.clone(),
-                config.bridges.clone(),
-            );
+            config
+                .bridge_profiles
+                .insert(config.bridge_transport.clone(), config.bridges.clone());
         }
 
         // Older Python config files stored an enabled Snowflake/Meek selection
@@ -810,7 +813,8 @@ mod tests {
                 "bridges": "",
                 "bridge_profiles": {"direct":"","obfs4":"obfs4 198.51.100.8:443"}
             }"#,
-        ).unwrap();
+        )
+        .unwrap();
 
         let config = SharedConfigStore::at(&path).load().unwrap();
         assert_eq!(config.bridges, "");
@@ -820,10 +824,8 @@ mod tests {
 
     #[test]
     fn loads_and_persists_python_selected_tor_path_and_builtin_meek_preset() {
-        let directory = std::env::temp_dir().join(format!(
-            "torproxy-config-tor-path-{}",
-            std::process::id()
-        ));
+        let directory =
+            std::env::temp_dir().join(format!("torproxy-config-tor-path-{}", std::process::id()));
         let _ = fs::remove_dir_all(&directory);
         fs::create_dir_all(&directory).unwrap();
         let path = directory.join("config.json");
@@ -838,7 +840,8 @@ mod tests {
                 "bridges": "",
                 "bridge_profiles": {"direct":"","meek_lite":""}
             }"#,
-        ).unwrap();
+        )
+        .unwrap();
 
         let store = SharedConfigStore::at(&path);
         let mut config = store.load().unwrap();
@@ -856,5 +859,4 @@ mod tests {
         assert_eq!(saved["builtin_bridge"], "meek");
         let _ = fs::remove_dir_all(directory);
     }
-
 }

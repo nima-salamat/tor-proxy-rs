@@ -515,7 +515,8 @@ fn write_torrc(config: &TorLaunchConfig, data_directory: &Path) -> Result<PathBu
                 }
                 contents.push('\n');
             } else {
-                contents.push_str("ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec ");
+                contents
+                    .push_str("ClientTransportPlugin meek_lite,obfs4,snowflake,webtunnel exec ");
                 contents.push_str(&transport_exec_path(executable)?);
                 contents.push('\n');
             }

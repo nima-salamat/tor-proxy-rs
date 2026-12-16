@@ -87,7 +87,11 @@ impl TorLaunchConfig {
                 .builtin_bridge_config
                 .as_ref()
                 .ok_or(TorConfigError::MissingBuiltinBridgeConfig)?;
-            let expected_transport = if preset == "snowflake" { "snowflake" } else { "meek_lite" };
+            let expected_transport = if preset == "snowflake" {
+                "snowflake"
+            } else {
+                "meek_lite"
+            };
             if resolved.transport != expected_transport
                 || resolved.records.is_empty()
                 || resolved.records != self.bridges

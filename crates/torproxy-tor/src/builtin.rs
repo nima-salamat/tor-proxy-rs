@@ -44,7 +44,9 @@ pub enum BuiltinBridgeError {
     InvalidPresetData,
     #[error("the bundle does not provide one unambiguous managed transport declaration for {0}")]
     MissingTransportDeclaration(&'static str),
-    #[error("the bundled pluggable transport is missing, redirected, not executable, or differs from the verified archive")]
+    #[error(
+        "the bundled pluggable transport is missing, redirected, not executable, or differs from the verified archive"
+    )]
     InvalidTransportExecutable,
     #[error("could not read the verified bundle archive: {0}")]
     Io(#[from] std::io::Error),
@@ -65,8 +67,8 @@ pub fn load_builtin_bridge(
     let executable = tor_executable
         .canonicalize()
         .map_err(|_| BuiltinBridgeError::IncompatibleBundle)?;
-    let archive_path = verified_bundle_archive(&executable, true)?
-        .ok_or(BuiltinBridgeError::UnverifiedBundle)?;
+    let archive_path =
+        verified_bundle_archive(&executable, true)?.ok_or(BuiltinBridgeError::UnverifiedBundle)?;
 
     let manifest_bytes = read_archive_member(&archive_path, PT_CONFIG, MAX_CONFIG_BYTES)?;
     let manifest: Value = serde_json::from_slice(&manifest_bytes)?;
@@ -129,7 +131,10 @@ pub fn load_builtin_bridge(
     let (protocols, filename, arguments) =
         resolve_transport_declaration(&declarations, transport, label)?;
 
-    let plugin_path = root.join("tor").join("pluggable_transports").join(&filename);
+    let plugin_path = root
+        .join("tor")
+        .join("pluggable_transports")
+        .join(&filename);
     let plugin_metadata = plugin_path
         .symlink_metadata()
         .map_err(|_| BuiltinBridgeError::InvalidTransportExecutable)?;
@@ -179,7 +184,6 @@ pub fn load_builtin_bridge(
     })
 }
 
-
 /// Verify any managed Expert Bundle before a Tor process is launched.
 /// Explicit external Tor binaries remain supported and return Ok without a
 /// bundle check, matching the Python application's external-path behavior.
@@ -216,9 +220,12 @@ fn verified_bundle_archive(
     let platform = if cfg!(windows) { "windows" } else { "linux" };
     let architecture = std::env::consts::ARCH;
     if architecture != "x86_64"
-        || !root.file_name().and_then(|value| value.to_str()).is_some_and(|value| {
-            value.starts_with(&format!("tor-expert-bundle-{platform}-{architecture}-"))
-        })
+        || !root
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|value| {
+                value.starts_with(&format!("tor-expert-bundle-{platform}-{architecture}-"))
+            })
     {
         return Err(BuiltinBridgeError::IncompatibleBundle);
     }
@@ -234,8 +241,8 @@ fn verified_bundle_archive(
     let marker_path = canonical_root.join(".torproxy-verified.json");
     let marker_bytes = read_limited_file(&marker_path, MAX_CONFIG_BYTES)
         .map_err(|_| BuiltinBridgeError::InvalidMarker)?;
-    let marker: Value = serde_json::from_slice(&marker_bytes)
-        .map_err(|_| BuiltinBridgeError::InvalidMarker)?;
+    let marker: Value =
+        serde_json::from_slice(&marker_bytes).map_err(|_| BuiltinBridgeError::InvalidMarker)?;
     let method = marker
         .get("verification_method")
         .and_then(Value::as_str)
@@ -256,9 +263,7 @@ fn verified_bundle_archive(
     let expected_digest = marker
         .get("archive_sha256")
         .and_then(Value::as_str)
-        .filter(|value| {
-            value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
-        })
+        .filter(|value| value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()))
         .ok_or(BuiltinBridgeError::InvalidMarker)?
         .to_ascii_lowercase();
 
@@ -303,7 +308,6 @@ fn verified_bundle_archive(
     Ok(Some(archive_path))
 }
 
-
 fn read_limited_file(path: &Path, max_size: u64) -> Result<Vec<u8>, std::io::Error> {
     let metadata = path.symlink_metadata()?;
     if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > max_size {
@@ -313,7 +317,9 @@ fn read_limited_file(path: &Path, max_size: u64) -> Result<Vec<u8>, std::io::Err
         ));
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    File::open(path)?.take(max_size + 1).read_to_end(&mut bytes)?;
+    File::open(path)?
+        .take(max_size + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > max_size {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -402,9 +408,9 @@ fn resolve_transport_declaration(
             .collect();
         if protocols.is_empty()
             || protocols.iter().any(|name| {
-                !name.bytes().all(|byte| {
-                    byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'
-                })
+                !name
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
             })
             || !protocols.iter().any(|name| name == transport)
         {
@@ -421,8 +427,18 @@ fn resolve_transport_declaration(
                     byte.is_ascii_alphanumeric()
                         || matches!(
                             byte,
-                            b'_' | b'.' | b':' | b'/' | b'?' | b'&' | b'=' | b'+' | b'@'
-                                | b',' | b'%' | b'~' | b'-'
+                            b'_' | b'.'
+                                | b':'
+                                | b'/'
+                                | b'?'
+                                | b'&'
+                                | b'='
+                                | b'+'
+                                | b'@'
+                                | b','
+                                | b'%'
+                                | b'~'
+                                | b'-'
                         )
                 })
         }) {
@@ -447,12 +463,10 @@ fn validate_transport_filename(raw: &str) -> Result<String, BuiltinBridgeError> 
         if value.matches(path_placeholder).count() != 1 || !value.starts_with(path_placeholder) {
             return Err(BuiltinBridgeError::InvalidPresetData);
         }
-        let replaced = value
-            .replacen(path_placeholder, "", 1)
-            .replace(
-                extension_placeholder,
-                if cfg!(windows) { ".exe" } else { "" },
-            );
+        let replaced = value.replacen(path_placeholder, "", 1).replace(
+            extension_placeholder,
+            if cfg!(windows) { ".exe" } else { "" },
+        );
         if replaced.contains('/') || replaced.contains('\\') {
             return Err(BuiltinBridgeError::InvalidPresetData);
         }
@@ -487,10 +501,13 @@ fn validate_transport_filename(raw: &str) -> Result<String, BuiltinBridgeError> 
         components.last().copied().unwrap_or_default().to_owned()
     };
     if filename.is_empty()
-        || !filename.bytes().next().is_some_and(|byte| byte.is_ascii_alphanumeric())
-        || !filename.bytes().all(|byte| {
-            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')
-        })
+        || !filename
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        || !filename
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-'))
     {
         return Err(BuiltinBridgeError::InvalidPresetData);
     }
@@ -503,8 +520,8 @@ fn validate_transport_filename(raw: &str) -> Result<String, BuiltinBridgeError> 
 #[cfg(test)]
 mod tests {
     use super::load_builtin_bridge;
-    use flate2::write::GzEncoder;
     use flate2::Compression;
+    use flate2::write::GzEncoder;
     use serde_json::json;
     use sha2::{Digest, Sha256};
     use std::fs;
@@ -525,7 +542,11 @@ mod tests {
             "tor-expert-bundle-{platform}-{arch}-bridge-test-{}-{preset}",
             std::process::id()
         ));
-        let plugin_name = if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" };
+        let plugin_name = if cfg!(windows) {
+            "lyrebird.exe"
+        } else {
+            "lyrebird"
+        };
         let tor_dir = root.join("tor");
         let plugin_dir = tor_dir.join("pluggable_transports");
         fs::create_dir_all(&plugin_dir).unwrap();
@@ -536,7 +557,11 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&tor_executable, fs::Permissions::from_mode(0o700)).unwrap();
-            fs::set_permissions(plugin_dir.join(plugin_name), fs::Permissions::from_mode(0o700)).unwrap();
+            fs::set_permissions(
+                plugin_dir.join(plugin_name),
+                fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
         }
 
         let manifest = json!({
@@ -547,7 +572,11 @@ mod tests {
         {
             let mut tar = Builder::new(&mut compressed);
             let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
-            append(&mut tar, "tor/pluggable_transports/pt_config.json", &manifest_bytes);
+            append(
+                &mut tar,
+                "tor/pluggable_transports/pt_config.json",
+                &manifest_bytes,
+            );
             append(
                 &mut tar,
                 &format!("tor/pluggable_transports/{plugin_name}"),
@@ -568,8 +597,10 @@ mod tests {
                 "signature_verified": false,
                 "verification_method": "https_only",
                 "archive_sha256": digest
-            })).unwrap(),
-        ).unwrap();
+            }))
+            .unwrap(),
+        )
+        .unwrap();
         (tor_executable, archive)
     }
 
@@ -578,7 +609,8 @@ mod tests {
         header.set_size(data.len() as u64);
         header.set_mode(0o644);
         header.set_cksum();
-        tar.append_data(&mut header, name, Cursor::new(data)).unwrap();
+        tar.append_data(&mut header, name, Cursor::new(data))
+            .unwrap();
     }
 
     #[test]
@@ -586,7 +618,11 @@ mod tests {
         let bridge = format!(
             "snowflake 192.0.2.3:80 fingerprint={FINGERPRINT} url=https://bridge.example/ fronts=cdn.example"
         );
-        let plugin_name = if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" };
+        let plugin_name = if cfg!(windows) {
+            "lyrebird.exe"
+        } else {
+            "lyrebird"
+        };
         let (tor, archive) = make_bundle(
             "snowflake",
             json!({"snowflake": [bridge.clone()]}),
@@ -609,7 +645,11 @@ mod tests {
         let bridge = format!(
             "meek_lite 192.0.2.7:443 fingerprint={FINGERPRINT} url=https://meek.example/ front=cdn.example"
         );
-        let plugin_name = if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" };
+        let plugin_name = if cfg!(windows) {
+            "lyrebird.exe"
+        } else {
+            "lyrebird"
+        };
         let (tor, archive) = make_bundle(
             "meek",
             json!({"meek-azure": [], "meek": [bridge.clone()]}),
@@ -628,7 +668,11 @@ mod tests {
 
     #[test]
     fn refuses_archive_tampering_and_unverified_local_bundles() {
-        let plugin_name = if cfg!(windows) { "lyrebird.exe" } else { "lyrebird" };
+        let plugin_name = if cfg!(windows) {
+            "lyrebird.exe"
+        } else {
+            "lyrebird"
+        };
         let (tor, archive) = make_bundle(
             "snowflake-tamper",
             json!({"snowflake": [format!(

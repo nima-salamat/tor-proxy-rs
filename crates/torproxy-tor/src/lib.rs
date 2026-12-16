@@ -9,9 +9,7 @@ mod control;
 mod pool;
 mod process;
 
-pub use builtin::{
-    BuiltinBridge, BuiltinBridgeError, load_builtin_bridge, verify_managed_bundle,
-};
+pub use builtin::{BuiltinBridge, BuiltinBridgeError, load_builtin_bridge, verify_managed_bundle};
 pub use config::{TorConfigError, TorLaunchConfig};
 pub use pool::{TorPoolError, TorPoolStartReport, TorPoolStopReport, TorProcessPool};
 pub use process::{TorError, TorLogLine, TorLogStream, TorProcess, TorStartReport, TorStopReport};
