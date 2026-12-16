@@ -5,6 +5,9 @@
 //! propagated into the process manager, which reaps its child before releasing
 //! the exclusive DataDirectory lock.
 
+mod egress;
+pub use egress::{EgressVerification, EgressVerificationError, verify_tor_egress};
+
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::time::Duration;
@@ -38,6 +41,15 @@ pub enum RuntimeState {
         http_address: String,
         bootstrap_ms: u128,
     },
+    Ready {
+        pid: u32,
+        socks_address: String,
+        control_address: String,
+        gateway_address: String,
+        http_address: String,
+        bootstrap_ms: u128,
+        exit_ip: String,
+    },
     Failed {
         reason: String,
     },
@@ -48,6 +60,7 @@ pub struct RuntimeSnapshot {
     pub state: RuntimeState,
     pub gateway_metrics: Option<GatewayMetricsSnapshot>,
     pub http_metrics: Option<HttpProxyMetricsSnapshot>,
+    pub verification_error: Option<String>,
     pub recent_logs: VecDeque<TorLogLine>,
 }
 
@@ -57,6 +70,7 @@ impl Default for RuntimeSnapshot {
             state: RuntimeState::Stopped,
             gateway_metrics: None,
             http_metrics: None,
+            verification_error: None,
             recent_logs: VecDeque::new(),
         }
     }
@@ -78,6 +92,8 @@ pub enum RuntimeError {
     Proxy(String),
     #[error("Local HTTP proxy operation failed: {0}")]
     HttpProxy(String),
+    #[error("Tor egress verification failed: {0}")]
+    Verification(String),
 }
 
 enum RuntimeCommand {
@@ -90,6 +106,9 @@ enum RuntimeCommand {
     },
     NewIdentity {
         response: oneshot::Sender<Result<(), RuntimeError>>,
+    },
+    VerifyEgress {
+        response: oneshot::Sender<Result<EgressVerification, RuntimeError>>,
     },
     Shutdown {
         response: oneshot::Sender<Result<(), RuntimeError>>,
@@ -131,6 +150,16 @@ impl TorRuntimeHandle {
         let (response, receive) = oneshot::channel();
         self.commands
             .send(RuntimeCommand::NewIdentity { response })
+            .await
+            .map_err(|_| RuntimeError::Closed)?;
+        receive.await.map_err(|_| RuntimeError::Closed)?
+    }
+
+    /// Retry the independent Tor exit verification through the managed SOCKS gateway.
+    pub async fn verify_egress(&self) -> Result<EgressVerification, RuntimeError> {
+        let (response, receive) = oneshot::channel();
+        self.commands
+            .send(RuntimeCommand::VerifyEgress { response })
             .await
             .map_err(|_| RuntimeError::Closed)?;
         receive.await.map_err(|_| RuntimeError::Closed)?
@@ -196,6 +225,12 @@ async fn run_actor(
     let mut process: Option<TorProcess> = None;
     let mut gateway: Option<SocksGateway> = None;
     let mut http_proxy: Option<HttpProxy> = None;
+    let mut verification_task: Option<
+        tokio::task::JoinHandle<Result<EgressVerification, EgressVerificationError>>,
+    > = None;
+    let mut pending_verification_response: Option<
+        oneshot::Sender<Result<EgressVerification, RuntimeError>>,
+    > = None;
     let mut log_receiver: Option<broadcast::Receiver<TorLogLine>> = None;
     let mut metrics_tick = interval(Duration::from_secs(1));
     metrics_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -204,6 +239,9 @@ async fn run_actor(
         let event = tokio::select! {
             command = commands.recv() => ActorEvent::Command(command),
             log = next_log(&mut log_receiver) => ActorEvent::Log(log),
+            verification = next_verification(&mut verification_task), if verification_task.is_some() => {
+                ActorEvent::Verification(verification)
+            }
             _ = metrics_tick.tick() => ActorEvent::Metrics,
         };
 
@@ -262,6 +300,10 @@ async fn run_actor(
                                             Some(running_gateway.metrics()),
                                         );
                                         set_http_metrics(&snapshot, Some(running_http.metrics()));
+                                        set_verification_error(&snapshot, None);
+                                        verification_task = Some(tokio::spawn(verify_tor_egress(
+                                            running_gateway.local_address(),
+                                        )));
                                         log_receiver = Some(started.subscribe_logs());
                                         process = Some(started);
                                         gateway = Some(running_gateway);
@@ -280,12 +322,16 @@ async fn run_actor(
                                         let _ = response.send(Ok(()));
                                     }
                                     Err(http_error) => {
-                                        let gateway_cleanup =
-                                            running_gateway.shutdown().await.map_err(|error| {
-                                                RuntimeError::Proxy(error.to_string())
-                                            });
-                                        let tor_cleanup =
-                                            started.stop().await.map_err(runtime_tor_error);
+                                        let gateway_cleanup = running_gateway
+                                            .shutdown()
+                                            .await
+                                            .map(|_| ())
+                                            .map_err(|error| RuntimeError::Proxy(error.to_string()));
+                                        let tor_cleanup = started
+                                            .stop()
+                                            .await
+                                            .map(|_| ())
+                                            .map_err(runtime_tor_error);
                                         let error = combine_shutdown_results(gateway_cleanup, tor_cleanup)
                                             .err()
                                             .map_or_else(
@@ -371,6 +417,10 @@ async fn run_actor(
             }
             ActorEvent::Command(Some(RuntimeCommand::Disconnect { response })) => {
                 if process.is_none() {
+                    cancel_verification(
+                        &mut verification_task,
+                        &mut pending_verification_response,
+                    );
                     let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                     set_gateway_metrics(&snapshot, None);
                     set_http_metrics(&snapshot, None);
@@ -390,6 +440,10 @@ async fn run_actor(
                 }
 
                 log_receiver = None;
+                cancel_verification(
+                    &mut verification_task,
+                    &mut pending_verification_response,
+                );
                 set_state(&snapshot, RuntimeState::Stopping);
                 let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                 set_gateway_metrics(&snapshot, None);
@@ -413,7 +467,27 @@ async fn run_actor(
                 let result = running.new_identity().await.map_err(runtime_tor_error);
                 let _ = response.send(result);
             }
+            ActorEvent::Command(Some(RuntimeCommand::VerifyEgress { response })) => {
+                if process.is_none() || gateway.is_none() {
+                    let _ = response.send(Err(RuntimeError::NotRunning));
+                } else if verification_task.is_some() {
+                    let _ = response.send(Err(RuntimeError::Busy));
+                } else {
+                    set_bootstrapped_unverified(&snapshot);
+                    pending_verification_response = Some(response);
+                    let gateway_address = gateway
+                        .as_ref()
+                        .expect("checked above")
+                        .local_address();
+                    verification_task =
+                        Some(tokio::spawn(verify_tor_egress(gateway_address)));
+                }
+            }
             ActorEvent::Command(Some(RuntimeCommand::Shutdown { response })) => {
+                cancel_verification(
+                    &mut verification_task,
+                    &mut pending_verification_response,
+                );
                 set_state(&snapshot, RuntimeState::Stopping);
                 let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                 set_gateway_metrics(&snapshot, None);
@@ -428,6 +502,10 @@ async fn run_actor(
                 return;
             }
             ActorEvent::Command(None) => {
+                cancel_verification(
+                    &mut verification_task,
+                    &mut pending_verification_response,
+                );
                 let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                 set_gateway_metrics(&snapshot, None);
                 set_http_metrics(&snapshot, None);
@@ -455,6 +533,76 @@ async fn run_actor(
                 log_receiver = None;
             }
             ActorEvent::Log(None) => {}
+            ActorEvent::Verification(result) => {
+                verification_task = None;
+                let result = match result {
+                    Some(Ok(result)) => result,
+                    Some(Err(error)) => Err(EgressVerificationError::Network(error.to_string())),
+                    None => Err(EgressVerificationError::Network(
+                        "The verification task ended unexpectedly".to_owned(),
+                    )),
+                };
+
+                match result {
+                    Ok(verification) => {
+                        let process_running = match process.as_mut() {
+                            Some(process) => process.is_running().await,
+                            None => Ok(false),
+                        };
+                        match process_running {
+                            Ok(true) => {
+                                set_verified_state(&snapshot, &verification);
+                                set_verification_error(&snapshot, None);
+                                push_log(
+                                    &snapshot,
+                                    TorLogLine {
+                                        stream: TorLogStream::Stdout,
+                                        line: format!(
+                                            "Tor egress verified through exit {}",
+                                            verification.exit_ip
+                                        ),
+                                    },
+                                );
+                                if let Some(response) = pending_verification_response.take() {
+                                    let _ = response.send(Ok(verification));
+                                }
+                            }
+                            Ok(false) => {
+                                let error = RuntimeError::Verification(
+                                    "The Tor process stopped during egress verification".to_owned(),
+                                );
+                                set_verification_error(&snapshot, Some(error.to_string()));
+                                if let Some(response) = pending_verification_response.take() {
+                                    let _ = response.send(Err(error));
+                                }
+                            }
+                            Err(process_error) => {
+                                let error = RuntimeError::Verification(format!(
+                                    "Could not confirm Tor process ownership during egress verification: {process_error}"
+                                ));
+                                set_verification_error(&snapshot, Some(error.to_string()));
+                                if let Some(response) = pending_verification_response.take() {
+                                    let _ = response.send(Err(error));
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        let message = error.to_string();
+                        set_verification_error(&snapshot, Some(message.clone()));
+                        push_log(
+                            &snapshot,
+                            TorLogLine {
+                                stream: TorLogStream::Stderr,
+                                line: format!("Tor egress verification did not pass: {message}"),
+                            },
+                        );
+                        if let Some(response) = pending_verification_response.take() {
+                            let _ = response.send(Err(RuntimeError::Verification(message)));
+                        }
+                    }
+                }
+            }
             ActorEvent::Metrics => {
                 let metrics = gateway.as_ref().map(SocksGateway::metrics);
                 let http_metrics = http_proxy.as_ref().map(HttpProxy::metrics);
@@ -550,6 +698,7 @@ fn combine_shutdown_results(
 enum ActorEvent {
     Command(Option<RuntimeCommand>),
     Log(Option<Result<TorLogLine, broadcast::error::RecvError>>),
+    Verification(Option<Result<Result<EgressVerification, EgressVerificationError>, tokio::task::JoinError>>),
     Metrics,
 }
 
@@ -600,6 +749,9 @@ async fn start_interruptibly(
                     Some(RuntimeCommand::NewIdentity { response }) => {
                         let _ = response.send(Err(RuntimeError::NotRunning));
                     }
+                    Some(RuntimeCommand::VerifyEgress { response }) => {
+                        let _ = response.send(Err(RuntimeError::NotRunning));
+                    }
                     None => {
                         cancel_requested = true;
                         channel_closed = true;
@@ -627,6 +779,89 @@ async fn next_log(
         Some(receiver) => Some(receiver.recv().await),
         None => std::future::pending().await,
     }
+}
+
+async fn next_verification(
+    task: &mut Option<
+        tokio::task::JoinHandle<Result<EgressVerification, EgressVerificationError>>,
+    >,
+) -> Option<Result<Result<EgressVerification, EgressVerificationError>, tokio::task::JoinError>> {
+    match task {
+        Some(task) => Some(task.await),
+        None => std::future::pending().await,
+    }
+}
+
+fn cancel_verification(
+    task: &mut Option<
+        tokio::task::JoinHandle<Result<EgressVerification, EgressVerificationError>>,
+    >,
+    response: &mut Option<oneshot::Sender<Result<EgressVerification, RuntimeError>>>,
+) {
+    if let Some(task) = task.take() {
+        task.abort();
+    }
+    if let Some(response) = response.take() {
+        let _ = response.send(Err(RuntimeError::Cancelled));
+    }
+}
+
+fn set_verification_error(
+    sender: &watch::Sender<RuntimeSnapshot>,
+    error: Option<String>,
+) {
+    sender.send_modify(|snapshot| snapshot.verification_error = error);
+}
+
+fn set_verified_state(
+    sender: &watch::Sender<RuntimeSnapshot>,
+    verification: &EgressVerification,
+) {
+    sender.send_modify(|snapshot| {
+        if let RuntimeState::BootstrappedUnverified {
+            pid,
+            socks_address,
+            control_address,
+            gateway_address,
+            http_address,
+            bootstrap_ms,
+        } = snapshot.state.clone()
+        {
+            snapshot.state = RuntimeState::Ready {
+                pid,
+                socks_address,
+                control_address,
+                gateway_address,
+                http_address,
+                bootstrap_ms,
+                exit_ip: verification.exit_ip.to_string(),
+            };
+        }
+    });
+}
+
+fn set_bootstrapped_unverified(sender: &watch::Sender<RuntimeSnapshot>) {
+    sender.send_modify(|snapshot| {
+        if let RuntimeState::Ready {
+            pid,
+            socks_address,
+            control_address,
+            gateway_address,
+            http_address,
+            bootstrap_ms,
+            ..
+        } = snapshot.state.clone()
+        {
+            snapshot.state = RuntimeState::BootstrappedUnverified {
+                pid,
+                socks_address,
+                control_address,
+                gateway_address,
+                http_address,
+                bootstrap_ms,
+            };
+        }
+    });
 }
 
 fn set_state(sender: &watch::Sender<RuntimeSnapshot>, state: RuntimeState) {
@@ -701,6 +936,11 @@ mod tests {
         assert_ne!(config.gateway_listen_address, config.http_listen_address);
         assert_eq!(config.gateway_listen_address.port(), 9_155);
         assert_eq!(config.http_listen_address.port(), 10_818);
+    }
+
+    #[test]
+    fn verification_error_is_empty_before_the_first_attempt() {
+        assert_eq!(super::RuntimeSnapshot::default().verification_error, None);
     }
 
     #[tokio::test]
