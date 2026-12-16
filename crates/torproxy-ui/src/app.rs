@@ -405,7 +405,6 @@ impl TorProxyApp {
     }
 
     fn render_bridges(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(2.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
@@ -418,65 +417,81 @@ impl TorProxyApp {
                     ui.heading("Connection mode");
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let mode_label = match self.config.bridge_mode.as_str() {
-                "direct" => "Direct connection",
-                "custom" => "Custom bridges enabled",
-                "builtin" if self.config.builtin_bridge == "meek" => "Built-in Meek",
-                "builtin" => "Built-in Snowflake",
-                _ => "Unknown",
-            };
-            ui.label(RichText::new(mode_label).strong());
-        });
-        ui.add_space(8.0);
-
-        let current_mode = if self.config.bridge_mode == "builtin" {
-            format!("builtin:{}", self.config.builtin_bridge)
-        } else {
-            self.config.bridge_mode.clone()
-        };
-        let mut selected_mode = current_mode.clone();
-        egui::ComboBox::from_id_salt("bridge_mode")
-            .selected_text(match selected_mode.as_str() {
-                "direct" => "Direct connection",
-                "custom" => "Custom bridge records",
-                "builtin:snowflake" => "Built-in Snowflake",
-                "builtin:meek" => "Built-in Meek",
-                _ => "Select bridge mode",
-            })
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut selected_mode, "direct".to_owned(), "Direct connection");
-                ui.selectable_value(&mut selected_mode, "custom".to_owned(), "Custom bridge records");
-                ui.selectable_value(&mut selected_mode, "builtin:snowflake".to_owned(), "Built-in Snowflake");
-                ui.selectable_value(&mut selected_mode, "builtin:meek".to_owned(), "Built-in Meek");
+                    let label = match self.config.bridge_mode.as_str() {
+                        "direct" => "Direct connection",
+                        "custom" => "Custom bridges enabled",
+                        "builtin" if self.config.builtin_bridge == "meek" => "Built-in Meek",
+                        "builtin" => "Built-in Snowflake",
+                        _ => "Unknown mode",
+                    };
+                    ui.label(RichText::new(label).strong());
+                });
             });
-        if selected_mode != current_mode {
-            if let Some(preset) = selected_mode.strip_prefix("builtin:") {
-                self.config.bridge_mode = "builtin".to_owned();
-                self.config.builtin_bridge = preset.to_owned();
+            ui.add_space(8.0);
+            let current = if self.config.bridge_mode == "builtin" {
+                format!("builtin:{}", self.config.builtin_bridge)
             } else {
-                self.config.bridge_mode = selected_mode;
+                self.config.bridge_mode.clone()
+            };
+            let mut selected = current.clone();
+            egui::ComboBox::from_id_salt("bridge_mode")
+                .selected_text(match selected.as_str() {
+                    "direct" => "Direct connection",
+                    "custom" => "Custom bridge records",
+                    "builtin:snowflake" => "Built-in Snowflake",
+                    "builtin:meek" => "Built-in Meek",
+                    _ => "Select bridge mode",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut selected, "direct".to_owned(), "Direct connection");
+                    ui.selectable_value(&mut selected, "custom".to_owned(), "Custom bridge records");
+                    ui.selectable_value(&mut selected, "builtin:snowflake".to_owned(), "Built-in Snowflake");
+                    ui.selectable_value(&mut selected, "builtin:meek".to_owned(), "Built-in Meek");
+                });
+            if selected != current {
+                if let Some(preset) = selected.strip_prefix("builtin:") {
+                    self.config.bridge_mode = "builtin".to_owned();
+                    self.config.builtin_bridge = preset.to_owned();
+                } else {
+                    self.config.bridge_mode = selected;
+                }
+                self.bridge_error = None;
+                self.persist_config();
             }
-            self.bridge_error = None;
-            self.persist_config();
-        }
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new("BRIDGE ROUTING").size(9.0).strong().color(ui.visuals().weak_text_color()));
-            ui.heading("Connection mode");
-            ui.label(RichText::new("Bridge settings are saved in the shared Python config.json and applied on the next Tor start.").size(10.0).color(ui.visuals().weak_text_color()));
+            ui.add_space(5.0);
+            ui.label(
+                RichText::new("Bridge settings use the shared Python config.json and are applied when Tor starts.")
+                    .size(10.0)
+                    .color(ui.visuals().weak_text_color()),
+            );
         });
 
         if self.config.bridge_mode == "builtin" {
             ui.add_space(10.0);
             egui::Frame::group(ui.style()).show(ui, |ui| {
-                let preset_name = if self.config.builtin_bridge == "meek" { "Meek" } else { "Snowflake" };
-                ui.label(RichText::new("BUILT-IN BRIDGE PRESET").strong().color(Color32::from_rgb(105, 190, 160)));
-                ui.heading(format!("{preset_name}"));
-                ui.label("The preset is read from the selected Tor Expert Bundle's pt_config.json and torrc-defaults. Before Tor starts, TorProxy checks the bundle's provenance marker, SHA-256 archive digest and installed transport binary.");
-                ui.label(RichText::new(format!("Selected Tor executable: {}", self.tor_executable.as_deref().map(|path| path.display().to_string()).unwrap_or_else(|| "Not found".to_owned()))).size(10.0).color(ui.visuals().weak_text_color()));
-                ui.label("Built-in bridges require a TorProxy-managed Expert Bundle installed from an official HTTPS download or an OpenPGP-verified import. Local unverified imports are not accepted.");
-                if ui.button("Switch to custom bridge mode").clicked() {
-                    self.config.bridge_mode = "custom".to_owned();
-                    self.persist_config();
+                let preset = if self.config.builtin_bridge == "meek" { "Meek" } else { "Snowflake" };
+                ui.label(
+                    RichText::new("VERIFIED BUILT-IN PRESET")
+                        .size(9.0)
+                        .strong()
+                        .color(Color32::from_rgb(105, 190, 160)),
+                );
+                ui.heading(preset);
+                ui.label("The preset and its transport command are read from the selected Tor Expert Bundle. Before launch, TorProxy checks the bundle provenance marker, the complete archive SHA-256, the preset records and the installed transport binary.");
+                ui.label(
+                    RichText::new(format!(
+                        "Tor executable: {}",
+                        self.tor_executable.as_deref().map(|path| path.display().to_string()).unwrap_or_else(|| "Not found".to_owned())
+                    ))
+                    .size(10.0)
+                    .color(ui.visuals().weak_text_color()),
+                );
+                ui.label("Only bundles installed through an official HTTPS download or an OpenPGP-verified import are accepted for built-in presets. Local unverified imports are rejected.");
+                if self.snapshot.connection.is_ready() {
+                    ui.label(RichText::new("Changes apply after disconnecting and starting Tor again.").size(10.0).color(ui.visuals().weak_text_color()));
+                }
+                if let Some(error) = &self.bridge_error {
+                    ui.label(RichText::new(error).size(10.0).color(Color32::from_rgb(238, 106, 112)));
                 }
             });
             return;
@@ -485,30 +500,16 @@ impl TorProxyApp {
         if self.config.bridge_mode != "custom" {
             ui.add_space(10.0);
             egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.heading("Bridge profiles are preserved");
-                ui.label("Your saved Python bridge profiles remain available. Direct mode does not send bridge records to Tor.");
-            });
-            return;
-        }
-
-        if self.config.bridge_mode == "builtin" {
-            ui.add_space(10.0);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.label(RichText::new("BUILT-IN BRIDGE PRESET").strong().color(Color32::from_rgb(224, 169, 83)));
-                ui.label("This preset was saved by the Python edition. The Rust build preserves it in config.json, but will not launch an unverified bundled transport.");
-                if ui.button("Switch to custom bridge mode").clicked() {
-                    self.config.bridge_mode = "custom".to_owned();
-                    self.persist_config();
-                }
-            });
-            return;
-        }
-
-        if self.config.bridge_mode != "custom" {
-            ui.add_space(10.0);
-            egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.heading("Bridge profiles are preserved");
-                ui.label("Your Python bridge records remain saved. Switch to Custom bridges to edit and use them; Direct mode does not send bridge records to Tor.");
+                ui.heading("Saved bridge profiles");
+                ui.label("Your Python bridge lists remain stored for each transport. Direct mode does not pass them to Tor.");
+                ui.label(
+                    RichText::new(format!(
+                        "{} bridge profile(s) are available in config.json.",
+                        self.config.bridge_profiles.len()
+                    ))
+                    .size(10.0)
+                    .color(ui.visuals().weak_text_color()),
+                );
             });
             return;
         }
@@ -521,7 +522,8 @@ impl TorProxyApp {
                     ui.heading("Bridge type");
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(format!("{} saved", self.config.bridges.lines().filter(|line| !line.trim().is_empty()).count())).strong());
+                    let count = self.config.bridges.lines().filter(|line| !line.trim().is_empty()).count();
+                    ui.label(RichText::new(format!("{count} saved")).strong());
                 });
             });
             let current = self.config.bridge_transport.clone();
@@ -549,24 +551,33 @@ impl TorProxyApp {
                     }
                 });
             if selected != current {
-                self.select_bridge_transport(&selected);
-                self.bridge_input.clear();
-                self.bridge_editing = None;
+                if self.bridge_input.trim().is_empty() {
+                    self.select_bridge_transport(&selected);
+                    self.bridge_editing = None;
+                } else {
+                    self.bridge_error = Some("Save or clear the pending editor text before switching transport profiles.".to_owned());
+                }
             }
             ui.label(
-                RichText::new("Changing the transport profile keeps each protocol's saved list, matching the Python TorProxy behavior.")
-                    .size(10.0).color(ui.visuals().weak_text_color())
+                RichText::new("Each transport keeps its own saved list, as in the Python Settings → Bridges page.")
+                    .size(10.0)
+                    .color(ui.visuals().weak_text_color()),
             );
         });
 
         ui.add_space(10.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
-            ui.label(RichText::new(if self.bridge_editing.is_some() { "EDIT BRIDGE RECORD" } else { "ADD BRIDGE RECORDS" }).size(9.0).strong().color(ui.visuals().weak_text_color()));
+            let editor_title = if self.bridge_editing.is_some() {
+                "EDIT BRIDGE RECORD"
+            } else {
+                "ADD BRIDGE RECORDS"
+            };
+            ui.label(RichText::new(editor_title).size(9.0).strong().color(ui.visuals().weak_text_color()));
             ui.add_space(4.0);
             ui.add(
                 egui::TextEdit::multiline(&mut self.bridge_input)
                     .desired_rows(4)
-                    .hint_text("Paste complete Tor bridge lines here. Example:\nobfs4 192.0.2.10:443 FINGERPRINT")
+                    .hint_text("Paste complete Tor bridge records here. Multiple records can be pasted together.")
                     .code_editor()
                     .desired_width(f32::INFINITY),
             );
@@ -576,7 +587,12 @@ impl TorProxyApp {
                 if ui.button(RichText::new(save_label).strong()).clicked() {
                     self.save_bridge_editor();
                 }
-                if self.bridge_editing.is_some() && ui.button("Cancel").clicked() {
+                if ui.button("Clear").clicked() {
+                    self.bridge_input.clear();
+                    self.bridge_editing = None;
+                    self.bridge_error = None;
+                }
+                if self.bridge_editing.is_some() && ui.button("Cancel edit").clicked() {
                     self.bridge_editing = None;
                     self.bridge_input.clear();
                     self.bridge_error = None;
@@ -591,24 +607,13 @@ impl TorProxyApp {
         });
 
         ui.add_space(10.0);
-        let records: Vec<String> = self
-            .config
-            .bridges
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
-            .collect();
+        let records: Vec<String> = self.config.bridges.lines()
+            .map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect();
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Saved bridges");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("{} RECORDS", records.len()))
-                            .size(9.0)
-                            .strong()
-                            .color(ui.visuals().weak_text_color()),
-                    );
+                    ui.label(RichText::new(format!("{} RECORDS", records.len())).size(9.0).strong().color(ui.visuals().weak_text_color()));
                 });
             });
             ui.separator();
@@ -616,11 +621,7 @@ impl TorProxyApp {
                 ui.vertical_centered(|ui| {
                     ui.add_space(14.0);
                     ui.label(RichText::new("No bridges in this profile").strong());
-                    ui.label(
-                        RichText::new("Paste a complete bridge line above to add one.")
-                            .size(10.0)
-                            .color(ui.visuals().weak_text_color()),
-                    );
+                    ui.label(RichText::new("Paste one or more complete records above.").size(10.0).color(ui.visuals().weak_text_color()));
                     ui.add_space(14.0);
                 });
             }
@@ -628,25 +629,14 @@ impl TorProxyApp {
             let mut remove = None;
             for (index, record) in records.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(format!("{:02}", index + 1))
-                            .size(10.0)
-                            .strong()
-                            .color(ui.visuals().weak_text_color()),
-                    );
+                    ui.label(RichText::new(format!("{:02}", index + 1)).size(10.0).strong().color(ui.visuals().weak_text_color()));
                     ui.add(egui::Label::new(RichText::new(record).monospace().size(10.0)).wrap());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if ui.small_button("Remove").clicked() {
-                            remove = Some(index);
-                        }
-                        if ui.small_button("Edit").clicked() {
-                            edit = Some(index);
-                        }
+                        if ui.small_button("Remove").clicked() { remove = Some(index); }
+                        if ui.small_button("Edit").clicked() { edit = Some(index); }
                     });
                 });
-                if index + 1 < records.len() {
-                    ui.separator();
-                }
+                if index + 1 < records.len() { ui.separator(); }
             }
             if let Some(index) = edit {
                 self.bridge_editing = Some(index);
@@ -659,44 +649,43 @@ impl TorProxyApp {
         });
 
         ui.add_space(10.0);
+        let mut sni = self.config.webtunnel_sni_imitation.clone();
+        let mut default_tls = self.config.webtunnel_use_default_tls;
+        let mut webtunnel_changed = false;
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.heading("WebTunnel compatibility");
-            ui.checkbox(
-                &mut self.config.webtunnel_use_default_tls,
-                "Use Go-native TLS (utls=none) for WebTunnel",
-            );
-            ui.label(
-                RichText::new(
-                    "This mirrors the Python application's default WebTunnel compatibility option.",
-                )
-                .size(10.0)
-                .color(ui.visuals().weak_text_color()),
-            );
+            webtunnel_changed |= ui.checkbox(&mut default_tls, "Use Go-native TLS (utls=none) for WebTunnel").changed();
+            ui.label(RichText::new("This mirrors the Python application's WebTunnel compatibility option.").size(10.0).color(ui.visuals().weak_text_color()));
             ui.horizontal(|ui| {
                 ui.label("SNI imitation hostname");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.config.webtunnel_sni_imitation)
+                webtunnel_changed |= ui.add(
+                    egui::TextEdit::singleline(&mut sni)
                         .desired_width(220.0)
                         .hint_text("www.example.com"),
-                );
+                ).changed();
             });
             if ui.button("Save WebTunnel options").clicked() {
-                self.persist_config();
+                webtunnel_changed = true;
             }
         });
+        if webtunnel_changed {
+            match torproxy_core::bridges::normalize_sni_hostname(&sni) {
+                Ok(normalized) => {
+                    self.config.webtunnel_sni_imitation = normalized;
+                    self.config.webtunnel_use_default_tls = default_tls;
+                    if !self.persist_config() {
+                        self.bridge_error = self.config_storage_error.clone();
+                    }
+                }
+                Err(error) => self.bridge_error = Some(error),
+            }
+        }
 
+        ui.add_space(8.0);
         if self.snapshot.connection.is_ready() {
-            ui.add_space(8.0);
             ui.label(RichText::new("Bridge edits are saved now and will be used the next time Tor starts. The active Tor processes are not modified in-place.").size(10.0).color(ui.visuals().weak_text_color()));
         } else {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(
-                    "Saved custom bridges are applied to each Tor worker when you press Connect.",
-                )
-                .size(10.0)
-                .color(ui.visuals().weak_text_color()),
-            );
+            ui.label(RichText::new("Saved custom bridges are applied to each Tor worker when you press Connect.").size(10.0).color(ui.visuals().weak_text_color()));
         }
     }
 
