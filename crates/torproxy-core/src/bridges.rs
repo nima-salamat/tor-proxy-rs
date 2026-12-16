@@ -94,29 +94,35 @@ fn normalize_bridge_with_transport(
     }
 
     let mut output_options = Vec::new();
-    let mut saw_fingerprint = false;
+    // Most Tor bridge sources use a positional 40-character identity fingerprint.
+    // Snowflake and some provider formats instead use fingerprint=...; preserve
+    // that key/value form while validating both representations.
+    let first_option = tail.iter().position(|token| token.contains('=')).unwrap_or(tail.len());
+    if first_option > 0 {
+        let fingerprint = tail[..first_option].join("");
+        if fingerprint.len() != 40 || !fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err("The bridge fingerprint must be exactly 40 hexadecimal characters.".to_owned());
+        }
+        tail.drain(..first_option);
+    }
+
     for token in tail {
         let (key, value) = token.split_once('=').ok_or_else(|| {
-            "Bridge fingerprints must be 40 hexadecimal characters and all following options must use key=value format.".to_owned()
+            "All bridge options after the fingerprint must use key=value format.".to_owned()
         })?;
         if key.is_empty() || value.is_empty() || key.len() > 64 || value.len() > 1_024 {
             return Err("A bridge option has an empty or oversized key/value.".to_owned());
         }
-        if key.eq_ignore_ascii_case("fingerprint") {
-            if !value.len().eq(&40) || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
-                return Err("The fingerprint= option must contain exactly 40 hexadecimal characters.".to_owned());
-            }
-            saw_fingerprint = true;
+        if key.eq_ignore_ascii_case("fingerprint")
+            && (value.len() != 40 || !value.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        {
+            return Err("The fingerprint= option must contain exactly 40 hexadecimal characters.".to_owned());
         }
         if key.eq_ignore_ascii_case("sni-imitation") {
             normalize_sni_hostname(value)?;
         }
         output_options.push(format!("{}={}", key.to_ascii_lowercase(), value));
     }
-
-    // Tor permits bridge endpoints without an identity fingerprint. Where a
-    // fingerprint is supplied, enforce the exact format above.
-    let _ = saw_fingerprint;
     let prefix = if transport.is_empty() {
         authority.to_owned()
     } else {
