@@ -257,7 +257,10 @@ async fn run_actor(
                                 match http_result {
                                     Ok(running_http) => {
                                         let http_address = running_http.local_address().to_string();
-                                        set_gateway_metrics(&snapshot, Some(running_gateway.metrics()));
+                                        set_gateway_metrics(
+                                            &snapshot,
+                                            Some(running_gateway.metrics()),
+                                        );
                                         set_http_metrics(&snapshot, Some(running_http.metrics()));
                                         log_receiver = Some(started.subscribe_logs());
                                         process = Some(started);
@@ -277,9 +280,12 @@ async fn run_actor(
                                         let _ = response.send(Ok(()));
                                     }
                                     Err(http_error) => {
-                                        let gateway_cleanup = running_gateway.shutdown().await
-                                            .map_err(|error| RuntimeError::Proxy(error.to_string()));
-                                        let tor_cleanup = started.stop().await.map_err(runtime_tor_error);
+                                        let gateway_cleanup =
+                                            running_gateway.shutdown().await.map_err(|error| {
+                                                RuntimeError::Proxy(error.to_string())
+                                            });
+                                        let tor_cleanup =
+                                            started.stop().await.map_err(runtime_tor_error);
                                         let error = combine_shutdown_results(gateway_cleanup, tor_cleanup)
                                             .err()
                                             .map_or_else(
@@ -388,8 +394,13 @@ async fn run_actor(
                 let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                 set_gateway_metrics(&snapshot, None);
                 set_http_metrics(&snapshot, None);
-                let tor_result = process.take().expect("checked above").stop()
-                    .await.map(Some).map_err(runtime_tor_error);
+                let tor_result = process
+                    .take()
+                    .expect("checked above")
+                    .stop()
+                    .await
+                    .map(Some)
+                    .map_err(runtime_tor_error);
                 let result = combine_disconnect_results(proxy_result, tor_result);
                 set_state_from_stop(&snapshot, result.clone());
                 let _ = response.send(result);
