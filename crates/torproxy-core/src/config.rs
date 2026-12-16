@@ -105,10 +105,6 @@ impl AppConfig {
         if self.bridges.len() > 65_536 {
             return Err(ConfigError::BridgeTextTooLarge);
         }
-        if !self.bridges.trim().is_empty() {
-            parse_bridge_text(&self.bridges)
-                .map_err(|error| ConfigError::InvalidBridges(error.to_string()))?;
-        }
         if self.webtunnel_sni_imitation.len() > 253 {
             return Err(ConfigError::InvalidSni);
         }
