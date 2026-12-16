@@ -765,4 +765,96 @@ mod tests {
         config.set_bridge_transport("obfs4").unwrap();
         assert_eq!(config.bridges, "obfs4 198.51.100.8:443");
     }
+
+    #[test]
+    fn migrates_legacy_empty_snowflake_and_meek_profiles_to_builtin_modes() {
+        for (transport, preset) in [("snowflake", "snowflake"), ("meek_lite", "meek")] {
+            let directory = std::env::temp_dir().join(format!(
+                "torproxy-config-builtin-{}-{}",
+                std::process::id(),
+                preset
+            ));
+            let _ = fs::remove_dir_all(&directory);
+            fs::create_dir_all(&directory).unwrap();
+            let path = directory.join("config.json");
+            fs::write(
+                &path,
+                format!(
+                    r#"{{"bridge":true,"bridge_mode":"custom","bridge_transport":"{transport}","bridges":""}}"#
+                ),
+            ).unwrap();
+
+            let config = SharedConfigStore::at(&path).load().unwrap();
+            assert_eq!(config.bridge_mode, "builtin");
+            assert_eq!(config.builtin_bridge, preset);
+            assert!(config.bridges.is_empty());
+            let _ = fs::remove_dir_all(directory);
+        }
+    }
+
+    #[test]
+    fn explicit_empty_active_list_does_not_replace_a_saved_python_profile() {
+        let directory = std::env::temp_dir().join(format!(
+            "torproxy-config-empty-profile-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.json");
+        fs::write(
+            &path,
+            r#"{
+                "bridge": true,
+                "bridge_mode": "custom",
+                "bridge_transport": "obfs4",
+                "bridges": "",
+                "bridge_profiles": {"direct":"","obfs4":"obfs4 198.51.100.8:443"}
+            }"#,
+        ).unwrap();
+
+        let config = SharedConfigStore::at(&path).load().unwrap();
+        assert_eq!(config.bridges, "");
+        assert_eq!(config.bridge_profiles["obfs4"], "obfs4 198.51.100.8:443");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn loads_and_persists_python_selected_tor_path_and_builtin_meek_preset() {
+        let directory = std::env::temp_dir().join(format!(
+            "torproxy-config-tor-path-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.json");
+        fs::write(
+            &path,
+            r#"{
+                "tor_path": "C:\\TorProxy\\bundles\\tor-expert-bundle-windows-x86_64-test",
+                "bridge": true,
+                "bridge_mode": "builtin",
+                "builtin_bridge": "meek",
+                "bridge_transport": "meek_lite",
+                "bridges": "",
+                "bridge_profiles": {"direct":"","meek_lite":""}
+            }"#,
+        ).unwrap();
+
+        let store = SharedConfigStore::at(&path);
+        let mut config = store.load().unwrap();
+        assert_eq!(
+            config.tor_path.as_deref(),
+            Some("C:\\TorProxy\\bundles\\tor-expert-bundle-windows-x86_64-test")
+        );
+        assert_eq!(config.bridge_mode, "builtin");
+        assert_eq!(config.builtin_bridge, "meek");
+        config.theme = ThemeMode::Light;
+        store.save(&config).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["tor_path"], config.tor_path.as_deref().unwrap());
+        assert_eq!(saved["builtin_bridge"], "meek");
+        let _ = fs::remove_dir_all(directory);
+    }
+
 }
