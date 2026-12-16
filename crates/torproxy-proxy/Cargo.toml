@@ -9,3 +9,4 @@ license.workspace = true
 thiserror.workspace = true
 tokio = { version = "1.48", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tracing.workspace = true
+url = "2.5"

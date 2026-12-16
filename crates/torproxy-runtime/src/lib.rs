@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use thiserror::Error;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
-use tokio::time::{interval, MissedTickBehavior};
+use tokio::time::{MissedTickBehavior, interval};
 
 use torproxy_proxy::{GatewayMetricsSnapshot, SocksGateway, SocksGatewayConfig};
 use torproxy_tor::{TorLaunchConfig, TorLogLine, TorLogStream, TorProcess, TorStopReport};
@@ -158,10 +158,7 @@ pub struct RuntimeConfig {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            gateway_listen_address: SocketAddr::new(
-                IpAddr::V4(Ipv4Addr::LOCALHOST),
-                9_155,
-            ),
+            gateway_listen_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9_155),
         }
     }
 }
@@ -200,7 +197,10 @@ async fn run_actor(
         };
 
         match event {
-            ActorEvent::Command(Some(RuntimeCommand::Connect { config: tor_config, response })) => {
+            ActorEvent::Command(Some(RuntimeCommand::Connect {
+                config: tor_config,
+                response,
+            })) => {
                 if process.is_some() {
                     let _ = response.send(Err(RuntimeError::Busy));
                     continue;

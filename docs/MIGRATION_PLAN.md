@@ -36,8 +36,8 @@ A feature is complete only when behavior, failure handling, persistence, and aut
 
 - [x] Stable loopback SOCKS5 gateway with bounded sessions, managed-worker failover, traffic counters and fail-closed behavior
 - [ ] SOCKS5 authentication for opted-in LAN clients
-- [ ] HTTP proxy absolute-form support
-- [ ] HTTPS CONNECT and raw TCP relay
+- [x] HTTP/1.x absolute-form parsing, Host normalization and hop-by-hop header filtering
+- [x] HTTPS CONNECT tunnel and raw TCP relay through the local SOCKS5 gateway
 - [x] Bounded client concurrency and bounded shutdown/drain behavior
 - [ ] Shared blocked-host/direct-exclusion policy
 - [ ] IDNA and hostname wildcard semantics
