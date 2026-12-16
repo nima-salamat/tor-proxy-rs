@@ -89,7 +89,9 @@ impl TorLaunchConfig {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                if executable.metadata()?.permissions().mode() & 0o111 == 0 {
+                if executable.metadata().map_err(|_| TorConfigError::MissingTransportExecutable)?
+                    .permissions().mode() & 0o111 == 0
+                {
                     return Err(TorConfigError::MissingTransportExecutable);
                 }
             }
