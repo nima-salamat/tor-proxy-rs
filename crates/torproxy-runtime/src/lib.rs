@@ -518,16 +518,24 @@ async fn run_actor(
                 let _ = response.send(result);
             }
             ActorEvent::Command(Some(RuntimeCommand::VerifyEgress { response })) => {
-                if process.is_none() || gateway.is_none() {
+                let Some(_running_process) = process.as_ref() else {
                     let _ = response.send(Err(RuntimeError::NotRunning));
-                } else if verification_task.is_some() {
+                    continue;
+                };
+                let Some(running_gateway) = gateway.as_ref() else {
+                    let _ = response.send(Err(RuntimeError::NotRunning));
+                    continue;
+                };
+                if verification_task.is_some() {
                     let _ = response.send(Err(RuntimeError::Busy));
-                } else {
-                    set_bootstrapped_unverified(&snapshot);
-                    pending_verification_response = Some(response);
-                    let gateway_address = gateway.as_ref().expect("checked above").local_address();
-                    verification_task = Some(tokio::spawn(verify_tor_egress(gateway_address)));
+                    continue;
                 }
+
+                set_bootstrapped_unverified(&snapshot);
+                pending_verification_response = Some(response);
+                verification_task = Some(tokio::spawn(verify_tor_egress(
+                    running_gateway.local_address(),
+                )));
             }
             ActorEvent::Command(Some(RuntimeCommand::Shutdown { response })) => {
                 stop_log_forwarders(&mut log_tasks);
