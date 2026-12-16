@@ -561,7 +561,7 @@ impl SharedConfigStore {
             }
             let mut file = options.open(&temp_path)?;
             serde_json::to_writer_pretty(&mut file, raw).map_err(std::io::Error::other)?;
-            file.write_all(b"\\n")?;
+            file.write_all(b"\n")?;
             file.sync_all()?;
             atomic_replace(&temp_path, &self.path)?;
             #[cfg(unix)]

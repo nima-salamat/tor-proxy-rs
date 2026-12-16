@@ -501,6 +501,7 @@ fn write_torrc(config: &TorLaunchConfig, data_directory: &Path) -> Result<PathBu
 }
 
 fn transport_exec_path(path: &Path) -> Result<String, TorError> {
+    #[allow(unused_mut)]
     let mut value = path
         .to_str()
         .ok_or_else(|| TorError::InvalidTransportPath(path.to_path_buf()))?
