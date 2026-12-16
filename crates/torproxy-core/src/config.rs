@@ -531,6 +531,22 @@ impl SharedConfigStore {
                 _ => {}
             }
         }
+        // Python Settings normalizes active and saved bridge records before
+        // presenting per-transport cards. Normalize valid profiles here too,
+        // but preserve malformed legacy text so the user can repair it.
+        for profile in config.bridge_profiles.values_mut() {
+            if let Ok(records) = parse_bridge_text(profile) {
+                *profile = records.join("\n");
+            }
+        }
+        if let Ok(records) = parse_bridge_text(&config.bridges) {
+            config.bridges = records.join("\n");
+            config.bridge_profiles.insert(
+                config.bridge_transport.clone(),
+                config.bridges.clone(),
+            );
+        }
+
         config.webtunnel_sni_imitation = match raw.get("webtunnel_sni_imitation") {
             Some(Value::String(value)) => value.clone(),
             Some(_) => {
@@ -551,6 +567,13 @@ impl SharedConfigStore {
             }
             None => true,
         };
+        config.webtunnel_sni_imitation =
+            crate::bridges::normalize_sni_hostname(&config.webtunnel_sni_imitation).map_err(
+                |reason| ConfigStoreError::Invalid {
+                    path: self.path.clone(),
+                    reason: format!("webtunnel_sni_imitation is invalid: {reason}"),
+                },
+            )?;
         config
             .validate()
             .map_err(|error| ConfigStoreError::Invalid {
@@ -908,4 +931,40 @@ mod tests {
         assert_eq!(saved["builtin_bridge"], "meek");
         let _ = fs::remove_dir_all(directory);
     }
+    #[test]
+    fn normalizes_python_bridge_records_without_discarding_invalid_text() {
+        let directory = std::env::temp_dir().join(format!(
+            "torproxy-config-bridge-normalize-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("config.json");
+        fs::write(
+            &path,
+            r#"{
+                "bridge":true,
+                "bridge_mode":"custom",
+                "bridge_transport":"obfs4",
+                "bridges":"Bridge OBFS4 198.51.100.8:443 0123456789ABCDEF0123456789ABCDEF01234567",
+                "bridge_profiles":{"direct":"","obfs4":"Bridge OBFS4 198.51.100.8:443 0123456789ABCDEF0123456789ABCDEF01234567","snowflake":"legacy invalid text"},
+                "webtunnel_sni_imitation":"WWW.Example.COM."
+            }"#,
+        ).unwrap();
+
+        let config = SharedConfigStore::at(&path).load().unwrap();
+        assert_eq!(
+            config.bridges,
+            "obfs4 198.51.100.8:443 0123456789ABCDEF0123456789ABCDEF01234567"
+        );
+        assert_eq!(
+            config.bridge_profiles["obfs4"],
+            "obfs4 198.51.100.8:443 0123456789ABCDEF0123456789ABCDEF01234567"
+        );
+        assert_eq!(config.bridge_profiles["snowflake"], "legacy invalid text");
+        assert_eq!(config.webtunnel_sni_imitation, "www.example.com");
+        let _ = fs::remove_dir_all(directory);
+    }
+
+
 }
