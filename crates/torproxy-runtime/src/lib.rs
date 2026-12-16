@@ -13,7 +13,10 @@ use thiserror::Error;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::{MissedTickBehavior, interval};
 
-use torproxy_proxy::{GatewayMetricsSnapshot, SocksGateway, SocksGatewayConfig};
+use torproxy_proxy::{
+    GatewayMetricsSnapshot, HttpProxy, HttpProxyConfig, HttpProxyMetricsSnapshot, SocksGateway,
+    SocksGatewayConfig,
+};
 use torproxy_tor::{TorLaunchConfig, TorLogLine, TorLogStream, TorProcess, TorStopReport};
 
 const COMMAND_CAPACITY: usize = 32;
@@ -32,6 +35,7 @@ pub enum RuntimeState {
         socks_address: String,
         control_address: String,
         gateway_address: String,
+        http_address: String,
         bootstrap_ms: u128,
     },
     Failed {
@@ -43,6 +47,7 @@ pub enum RuntimeState {
 pub struct RuntimeSnapshot {
     pub state: RuntimeState,
     pub gateway_metrics: Option<GatewayMetricsSnapshot>,
+    pub http_metrics: Option<HttpProxyMetricsSnapshot>,
     pub recent_logs: VecDeque<TorLogLine>,
 }
 
@@ -51,6 +56,7 @@ impl Default for RuntimeSnapshot {
         Self {
             state: RuntimeState::Stopped,
             gateway_metrics: None,
+            http_metrics: None,
             recent_logs: VecDeque::new(),
         }
     }
@@ -70,6 +76,8 @@ pub enum RuntimeError {
     Tor(String),
     #[error("Local SOCKS gateway operation failed: {0}")]
     Proxy(String),
+    #[error("Local HTTP proxy operation failed: {0}")]
+    HttpProxy(String),
 }
 
 enum RuntimeCommand {
@@ -153,12 +161,14 @@ impl TorRuntimeHandle {
 #[derive(Debug, Clone)]
 pub struct RuntimeConfig {
     pub gateway_listen_address: SocketAddr,
+    pub http_listen_address: SocketAddr,
 }
 
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             gateway_listen_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 9_155),
+            http_listen_address: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 10_818),
         }
     }
 }
@@ -185,6 +195,7 @@ async fn run_actor(
 ) {
     let mut process: Option<TorProcess> = None;
     let mut gateway: Option<SocksGateway> = None;
+    let mut http_proxy: Option<HttpProxy> = None;
     let mut log_receiver: Option<broadcast::Receiver<TorLogLine>> = None;
     let mut metrics_tick = interval(Duration::from_secs(1));
     metrics_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
@@ -238,21 +249,56 @@ async fn run_actor(
                         match start_gateway_for_tor(&started, config.gateway_listen_address).await {
                             Ok(running_gateway) => {
                                 let gateway_address = running_gateway.local_address().to_string();
-                                set_gateway_metrics(&snapshot, Some(running_gateway.metrics()));
-                                log_receiver = Some(started.subscribe_logs());
-                                process = Some(started);
-                                gateway = Some(running_gateway);
-                                set_state(
-                                    &snapshot,
-                                    RuntimeState::BootstrappedUnverified {
-                                        pid: report.pid,
-                                        socks_address: report.socks_address,
-                                        control_address: report.control_address,
-                                        gateway_address,
-                                        bootstrap_ms: report.bootstrap_duration.as_millis(),
-                                    },
-                                );
-                                let _ = response.send(Ok(()));
+                                let http_result = HttpProxy::start(HttpProxyConfig::new(
+                                    config.http_listen_address,
+                                    running_gateway.local_address(),
+                                ))
+                                .await;
+                                match http_result {
+                                    Ok(running_http) => {
+                                        let http_address = running_http.local_address().to_string();
+                                        set_gateway_metrics(&snapshot, Some(running_gateway.metrics()));
+                                        set_http_metrics(&snapshot, Some(running_http.metrics()));
+                                        log_receiver = Some(started.subscribe_logs());
+                                        process = Some(started);
+                                        gateway = Some(running_gateway);
+                                        http_proxy = Some(running_http);
+                                        set_state(
+                                            &snapshot,
+                                            RuntimeState::BootstrappedUnverified {
+                                                pid: report.pid,
+                                                socks_address: report.socks_address,
+                                                control_address: report.control_address,
+                                                gateway_address,
+                                                http_address,
+                                                bootstrap_ms: report.bootstrap_duration.as_millis(),
+                                            },
+                                        );
+                                        let _ = response.send(Ok(()));
+                                    }
+                                    Err(http_error) => {
+                                        let gateway_cleanup = running_gateway.shutdown().await
+                                            .map_err(|error| RuntimeError::Proxy(error.to_string()));
+                                        let tor_cleanup = started.stop().await.map_err(runtime_tor_error);
+                                        let error = combine_shutdown_results(gateway_cleanup, tor_cleanup)
+                                            .err()
+                                            .map_or_else(
+                                                || RuntimeError::HttpProxy(http_error.to_string()),
+                                                |cleanup| RuntimeError::HttpProxy(format!(
+                                                    "{http_error}; startup rollback failed: {cleanup}"
+                                                )),
+                                            );
+                                        set_gateway_metrics(&snapshot, None);
+                                        set_http_metrics(&snapshot, None);
+                                        set_state(
+                                            &snapshot,
+                                            RuntimeState::Failed {
+                                                reason: error.to_string(),
+                                            },
+                                        );
+                                        let _ = response.send(Err(error));
+                                    }
+                                }
                             }
                             Err(error) => {
                                 let cleanup = started.stop().await.map_err(runtime_tor_error);
@@ -263,6 +309,7 @@ async fn run_actor(
                                     )),
                                 };
                                 set_gateway_metrics(&snapshot, None);
+                                set_http_metrics(&snapshot, None);
                                 set_state(
                                     &snapshot,
                                     RuntimeState::Failed {
@@ -317,8 +364,11 @@ async fn run_actor(
                 }
             }
             ActorEvent::Command(Some(RuntimeCommand::Disconnect { response })) => {
-                let Some(running) = process.take() else {
-                    if let Err(error) = stop_gateway(gateway.take()).await {
+                if process.is_none() {
+                    let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
+                    set_gateway_metrics(&snapshot, None);
+                    set_http_metrics(&snapshot, None);
+                    if let Err(error) = proxy_result {
                         set_state(
                             &snapshot,
                             RuntimeState::Failed {
@@ -327,19 +377,20 @@ async fn run_actor(
                         );
                         let _ = response.send(Err(error));
                     } else {
-                        set_gateway_metrics(&snapshot, None);
                         set_state(&snapshot, RuntimeState::Stopped);
                         let _ = response.send(Err(RuntimeError::NotRunning));
                     }
                     continue;
-                };
+                }
 
                 log_receiver = None;
                 set_state(&snapshot, RuntimeState::Stopping);
-                let gateway_result = stop_gateway(gateway.take()).await;
+                let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                 set_gateway_metrics(&snapshot, None);
-                let tor_result = running.stop().await.map(Some).map_err(runtime_tor_error);
-                let result = combine_disconnect_results(gateway_result, tor_result);
+                set_http_metrics(&snapshot, None);
+                let tor_result = process.take().expect("checked above").stop()
+                    .await.map(Some).map_err(runtime_tor_error);
+                let result = combine_disconnect_results(proxy_result, tor_result);
                 set_state_from_stop(&snapshot, result.clone());
                 let _ = response.send(result);
             }
@@ -353,25 +404,27 @@ async fn run_actor(
             }
             ActorEvent::Command(Some(RuntimeCommand::Shutdown { response })) => {
                 set_state(&snapshot, RuntimeState::Stopping);
-                let gateway_result = stop_gateway(gateway.take()).await;
+                let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                 set_gateway_metrics(&snapshot, None);
+                set_http_metrics(&snapshot, None);
                 let tor_result = match process.take() {
                     Some(running) => running.stop().await.map(|_| ()).map_err(runtime_tor_error),
                     None => Ok(()),
                 };
-                let result = combine_shutdown_results(gateway_result, tor_result);
+                let result = combine_shutdown_results(proxy_result, tor_result);
                 set_state_from_stop(&snapshot, result.clone());
                 let _ = response.send(result);
                 return;
             }
             ActorEvent::Command(None) => {
-                let gateway_result = stop_gateway(gateway.take()).await;
+                let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                 set_gateway_metrics(&snapshot, None);
+                set_http_metrics(&snapshot, None);
                 let tor_result = match process.take() {
                     Some(running) => running.stop().await.map(|_| ()).map_err(runtime_tor_error),
                     None => Ok(()),
                 };
-                let result = combine_shutdown_results(gateway_result, tor_result);
+                let result = combine_shutdown_results(proxy_result, tor_result);
                 set_state_from_stop(&snapshot, result);
                 return;
             }
@@ -393,7 +446,9 @@ async fn run_actor(
             ActorEvent::Log(None) => {}
             ActorEvent::Metrics => {
                 let metrics = gateway.as_ref().map(SocksGateway::metrics);
+                let http_metrics = http_proxy.as_ref().map(HttpProxy::metrics);
                 set_gateway_metrics(&snapshot, metrics);
+                set_http_metrics(&snapshot, http_metrics);
             }
         }
     }
@@ -424,6 +479,32 @@ async fn stop_gateway(gateway: Option<SocksGateway>) -> Result<(), RuntimeError>
             .map(|_| ())
             .map_err(|error| RuntimeError::Proxy(error.to_string())),
         None => Ok(()),
+    }
+}
+
+async fn stop_http_proxy(proxy: Option<HttpProxy>) -> Result<(), RuntimeError> {
+    match proxy {
+        Some(proxy) => proxy
+            .shutdown()
+            .await
+            .map(|_| ())
+            .map_err(|error| RuntimeError::HttpProxy(error.to_string())),
+        None => Ok(()),
+    }
+}
+
+async fn stop_proxy_stack(
+    http_proxy: Option<HttpProxy>,
+    gateway: Option<SocksGateway>,
+) -> Result<(), RuntimeError> {
+    let http_result = stop_http_proxy(http_proxy).await;
+    let gateway_result = stop_gateway(gateway).await;
+    match (http_result, gateway_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
+        (Err(http_error), Err(gateway_error)) => Err(RuntimeError::HttpProxy(format!(
+            "{http_error}; SOCKS gateway shutdown also failed: {gateway_error}"
+        ))),
     }
 }
 
@@ -557,6 +638,13 @@ fn set_gateway_metrics(
     sender.send_modify(|snapshot| snapshot.gateway_metrics = metrics);
 }
 
+fn set_http_metrics(
+    sender: &watch::Sender<RuntimeSnapshot>,
+    metrics: Option<HttpProxyMetricsSnapshot>,
+) {
+    sender.send_modify(|snapshot| snapshot.http_metrics = metrics);
+}
+
 fn set_state_from_stop<T>(
     sender: &watch::Sender<RuntimeSnapshot>,
     result: Result<T, RuntimeError>,
@@ -578,7 +666,7 @@ fn runtime_tor_error(error: torproxy_tor::TorError) -> RuntimeError {
 
 #[cfg(test)]
 mod tests {
-    use super::{RuntimeError, RuntimeState, spawn_tor_runtime};
+    use super::{RuntimeConfig, RuntimeError, RuntimeState, spawn_tor_runtime};
     use std::path::PathBuf;
     use std::time::Duration;
     use torproxy_tor::TorLaunchConfig;
@@ -592,6 +680,16 @@ mod tests {
         );
         config.startup_timeout = Duration::from_secs(1);
         config
+    }
+
+    #[test]
+    fn default_proxy_endpoints_are_loopback_and_distinct() {
+        let config = RuntimeConfig::default();
+        assert!(config.gateway_listen_address.ip().is_loopback());
+        assert!(config.http_listen_address.ip().is_loopback());
+        assert_ne!(config.gateway_listen_address, config.http_listen_address);
+        assert_eq!(config.gateway_listen_address.port(), 9_155);
+        assert_eq!(config.http_listen_address.port(), 10_818);
     }
 
     #[tokio::test]
