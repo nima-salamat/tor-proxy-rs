@@ -525,4 +525,6 @@ mod tests {
 }
 
 mod http;
-pub use http::{HttpProxy, HttpProxyConfig, HttpProxyError, HttpProxyMetricsSnapshot, HttpProxyShutdownReport};
+pub use http::{
+    HttpProxy, HttpProxyConfig, HttpProxyError, HttpProxyMetricsSnapshot, HttpProxyShutdownReport,
+};

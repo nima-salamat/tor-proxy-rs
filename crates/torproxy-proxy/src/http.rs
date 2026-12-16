@@ -50,14 +50,10 @@ impl HttpProxyConfig {
         if !(1..=MAX_CONNECTIONS).contains(&self.max_connections) {
             return Err(HttpProxyError::InvalidConnectionLimit);
         }
-        if !(Duration::from_millis(100)..=Duration::from_secs(30))
-            .contains(&self.connect_timeout)
-        {
+        if !(Duration::from_millis(100)..=Duration::from_secs(30)).contains(&self.connect_timeout) {
             return Err(HttpProxyError::InvalidConnectTimeout);
         }
-        if !(Duration::from_secs(1)..=Duration::from_secs(60))
-            .contains(&self.shutdown_timeout)
-        {
+        if !(Duration::from_secs(1)..=Duration::from_secs(60)).contains(&self.shutdown_timeout) {
             return Err(HttpProxyError::InvalidShutdownTimeout);
         }
         Ok(())
@@ -170,10 +166,9 @@ impl HttpProxy {
 
     pub async fn shutdown(mut self) -> Result<HttpProxyShutdownReport, HttpProxyError> {
         let _ = self.cancel.send(true);
-        let task = self
-            .task
-            .take()
-            .ok_or_else(|| HttpProxyError::Task("HTTP proxy task was already consumed".to_owned()))?;
+        let task = self.task.take().ok_or_else(|| {
+            HttpProxyError::Task("HTTP proxy task was already consumed".to_owned())
+        })?;
         task.await
             .map_err(|error| HttpProxyError::Task(error.to_string()))?
     }
@@ -277,7 +272,13 @@ async fn serve_http_client(
         }
         Err(_) => {
             metrics.rejected_connections.fetch_add(1, Ordering::Relaxed);
-            write_http_error(&mut client, 408, "Request Timeout", "Request headers timed out").await;
+            write_http_error(
+                &mut client,
+                408,
+                "Request Timeout",
+                "Request headers timed out",
+            )
+            .await;
             return;
         }
     };
@@ -301,20 +302,36 @@ async fn serve_http_client(
         }
         Err(_) => {
             metrics.rejected_connections.fetch_add(1, Ordering::Relaxed);
-            write_http_error(&mut client, 502, "Bad Gateway", "Local SOCKS gateway connection timed out").await;
+            write_http_error(
+                &mut client,
+                502,
+                "Bad Gateway",
+                "Local SOCKS gateway connection timed out",
+            )
+            .await;
             return;
         }
     };
 
     let socks_result = timeout(
         connect_timeout,
-        socks_connect(&mut upstream, &request.destination_host, request.destination_port),
+        socks_connect(
+            &mut upstream,
+            &request.destination_host,
+            request.destination_port,
+        ),
     )
     .await;
     match socks_result {
         Err(_) => {
             metrics.rejected_connections.fetch_add(1, Ordering::Relaxed);
-            write_http_error(&mut client, 502, "Bad Gateway", "Tor SOCKS connection timed out").await;
+            write_http_error(
+                &mut client,
+                502,
+                "Bad Gateway",
+                "Tor SOCKS connection timed out",
+            )
+            .await;
             return;
         }
         Ok(Err(error)) => {
@@ -336,7 +353,13 @@ async fn serve_http_client(
         }
     } else if upstream.write_all(&request.forwarded_header).await.is_err() {
         metrics.rejected_connections.fetch_add(1, Ordering::Relaxed);
-        write_http_error(&mut client, 502, "Bad Gateway", "Could not forward the HTTP request").await;
+        write_http_error(
+            &mut client,
+            502,
+            "Bad Gateway",
+            "Could not forward the HTTP request",
+        )
+        .await;
         return;
     }
 
@@ -493,8 +516,8 @@ fn parse_request(raw: &[u8]) -> Result<ParsedRequest, String> {
             .map_err(|_| "HTTP Host header is invalid".to_owned())?;
         (url, "*".to_owned())
     } else if target.starts_with("http://") {
-        let url = Url::parse(target)
-            .map_err(|_| "Absolute HTTP request target is invalid".to_owned())?;
+        let url =
+            Url::parse(target).map_err(|_| "Absolute HTTP request target is invalid".to_owned())?;
         if url.scheme() != "http" || url.host_str().is_none() {
             return Err("Only absolute http:// request targets are supported".to_owned());
         }
@@ -515,7 +538,9 @@ fn parse_request(raw: &[u8]) -> Result<ParsedRequest, String> {
             .map_err(|_| "HTTP Host header or request path is invalid".to_owned())?;
         (url, target.to_owned())
     } else {
-        return Err("HTTP proxy expects absolute-form requests or origin-form with Host".to_owned());
+        return Err(
+            "HTTP proxy expects absolute-form requests or origin-form with Host".to_owned(),
+        );
     };
 
     let host = url
@@ -534,8 +559,12 @@ fn parse_request(raw: &[u8]) -> Result<ParsedRequest, String> {
         let lower_name = name.to_ascii_lowercase();
         if matches!(
             lower_name.as_str(),
-            "host" | "connection" | "proxy-connection" | "proxy-authorization"
-                | "keep-alive" | "upgrade"
+            "host"
+                | "connection"
+                | "proxy-connection"
+                | "proxy-authorization"
+                | "keep-alive"
+                | "upgrade"
         ) || connection_tokens.contains(&lower_name)
         {
             continue;
@@ -669,7 +698,10 @@ async fn socks_connect(
         return Err("Local SOCKS gateway returned a malformed CONNECT reply".to_owned());
     }
     if reply[1] != 0x00 {
-        return Err(format!("Tor SOCKS CONNECT request failed with code {}", reply[1]));
+        return Err(format!(
+            "Tor SOCKS CONNECT request failed with code {}",
+            reply[1]
+        ));
     }
 
     match reply[3] {
@@ -730,7 +762,10 @@ mod tests {
         let mut result = Vec::new();
         loop {
             let mut byte = [0_u8; 1];
-            stream.read_exact(&mut byte).await.expect("expected stream data");
+            stream
+                .read_exact(&mut byte)
+                .await
+                .expect("expected stream data");
             result.push(byte[0]);
             if result.ends_with(terminator) {
                 return result;
@@ -740,12 +775,21 @@ mod tests {
 
     async fn socks_connect_request(stream: &mut TcpStream) -> Vec<u8> {
         let mut greeting = [0_u8; 3];
-        stream.read_exact(&mut greeting).await.expect("SOCKS greeting");
+        stream
+            .read_exact(&mut greeting)
+            .await
+            .expect("SOCKS greeting");
         assert_eq!(greeting, [0x05, 0x01, 0x00]);
-        stream.write_all(&[0x05, 0x00]).await.expect("method response");
+        stream
+            .write_all(&[0x05, 0x00])
+            .await
+            .expect("method response");
 
         let mut header = [0_u8; 4];
-        stream.read_exact(&mut header).await.expect("request header");
+        stream
+            .read_exact(&mut header)
+            .await
+            .expect("request header");
         assert_eq!(header[0..3], [0x05, 0x01, 0x00]);
         let target = match header[3] {
             0x03 => {
@@ -777,7 +821,6 @@ mod tests {
 
         [target, port.to_vec()].concat()
     }
-
 
     #[test]
     fn rejects_connect_requests_without_an_explicit_port() {
@@ -861,12 +904,21 @@ mod tests {
         let socks_task = tokio::spawn(async move {
             let (mut upstream, _) = socks_listener.accept().await.expect("HTTP proxy accepted");
             let destination = socks_connect_request(&mut upstream).await;
-            assert_eq!(destination, [b"example.com".to_vec(), vec![1, 187]].concat());
+            assert_eq!(
+                destination,
+                [b"example.com".to_vec(), vec![1, 187]].concat()
+            );
 
             let mut payload = [0_u8; 4];
-            upstream.read_exact(&mut payload).await.expect("client tunnel payload");
+            upstream
+                .read_exact(&mut payload)
+                .await
+                .expect("client tunnel payload");
             assert_eq!(&payload, b"ping");
-            upstream.write_all(b"pong").await.expect("server tunnel payload");
+            upstream
+                .write_all(b"pong")
+                .await
+                .expect("server tunnel payload");
         });
 
         let proxy = HttpProxy::start(HttpProxyConfig::new(
@@ -888,7 +940,10 @@ mod tests {
 
         client.write_all(b"ping").await.expect("tunnel payload");
         let mut payload = [0_u8; 4];
-        client.read_exact(&mut payload).await.expect("tunnel response");
+        client
+            .read_exact(&mut payload)
+            .await
+            .expect("tunnel response");
         assert_eq!(&payload, b"pong");
 
         drop(client);
