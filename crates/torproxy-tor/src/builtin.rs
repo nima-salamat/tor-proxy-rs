@@ -67,6 +67,12 @@ pub fn load_builtin_bridge(
     let executable = tor_executable
         .canonicalize()
         .map_err(|_| BuiltinBridgeError::IncompatibleBundle)?;
+    let tor_dir = executable
+        .parent()
+        .ok_or(BuiltinBridgeError::IncompatibleBundle)?;
+    let root = tor_dir
+        .parent()
+        .ok_or(BuiltinBridgeError::IncompatibleBundle)?;
     let archive_path =
         verified_bundle_archive(&executable, true)?.ok_or(BuiltinBridgeError::UnverifiedBundle)?;
 
