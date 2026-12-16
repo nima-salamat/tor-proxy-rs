@@ -216,6 +216,35 @@ fn home_directory() -> Option<PathBuf> {
     }
 }
 
+#[cfg(windows)]
+fn atomic_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+    unsafe extern "system" {
+        fn MoveFileExW(existing_file_name: *const u16, new_file_name: *const u16, flags: u32) -> i32;
+    }
+    let source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let destination_wide: Vec<u16> = destination.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let result = unsafe {
+        MoveFileExW(
+            source_wide.as_ptr(),
+            destination_wide.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if result == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+fn atomic_replace(source: &Path, destination: &Path) -> std::io::Result<()> {
+    fs::rename(source, destination)
+}
+
 /// Lossless adapter for the Python TorProxy config.json schema. Saving only
 /// updates fields understood by the Rust UI and retains every other Python key.
 #[derive(Debug, Clone)]
@@ -362,7 +391,7 @@ impl SharedConfigStore {
             serde_json::to_writer_pretty(&mut file, raw).map_err(std::io::Error::other)?;
             file.write_all(b"\\n")?;
             file.sync_all()?;
-            fs::rename(&temp_path, &self.path)?;
+            atomic_replace(&temp_path, &self.path)?;
             #[cfg(unix)]
             OpenOptions::new().read(true).open(parent)?.sync_all()?;
             Ok(())
