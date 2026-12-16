@@ -3,6 +3,8 @@ use std::time::Duration;
 
 use thiserror::Error;
 
+use crate::BuiltinBridge;
+
 /// A fully isolated Tor client process configuration.
 ///
 /// The SOCKS and ControlPort listeners are always bound to IPv4 loopback.
@@ -15,6 +17,10 @@ pub struct TorLaunchConfig {
     pub control_port: u16,
     pub dns_port: Option<u16>,
     pub bridges: Vec<String>,
+    /// Optional Python-compatible built-in Expert Bundle bridge preset.
+    pub builtin_bridge_preset: Option<String>,
+    /// Resolved bundle-owned preset; populated by TorProcess before validation.
+    pub builtin_bridge_config: Option<BuiltinBridge>,
     /// Path to the bundle-owned pluggable transport executable (Lyrebird).
     pub transport_executable: Option<PathBuf>,
     pub webtunnel_sni_imitation: String,
@@ -37,6 +43,8 @@ impl TorLaunchConfig {
             control_port,
             dns_port: None,
             bridges: Vec::new(),
+            builtin_bridge_preset: None,
+            builtin_bridge_config: None,
             transport_executable: None,
             webtunnel_sni_imitation: String::new(),
             webtunnel_use_default_tls: true,
@@ -69,6 +77,26 @@ impl TorLaunchConfig {
 
         if !(Duration::from_secs(1)..=Duration::from_secs(60)).contains(&self.shutdown_timeout) {
             return Err(TorConfigError::InvalidShutdownTimeout);
+        }
+
+        if let Some(preset) = self.builtin_bridge_preset.as_deref() {
+            if !matches!(preset, "snowflake" | "meek") {
+                return Err(TorConfigError::InvalidBuiltinBridgePreset);
+            }
+            let resolved = self
+                .builtin_bridge_config
+                .as_ref()
+                .ok_or(TorConfigError::MissingBuiltinBridgeConfig)?;
+            let expected_transport = if preset == "snowflake" { "snowflake" } else { "meek_lite" };
+            if resolved.transport != expected_transport
+                || resolved.records.is_empty()
+                || resolved.records != self.bridges
+                || Some(&resolved.executable) != self.transport_executable.as_ref()
+            {
+                return Err(TorConfigError::InvalidBuiltinBridgeConfig);
+            }
+        } else if self.builtin_bridge_config.is_some() {
+            return Err(TorConfigError::UnexpectedBuiltinBridgeConfig);
         }
 
         if self.bridges.len() > 256 {
@@ -143,6 +171,12 @@ pub enum TorConfigError {
     TooManyBridges,
     #[error("The selected bridge transport requires the Lyrebird executable beside Tor")]
     MissingTransportExecutable,
+    #[error("the selected built-in bridge preset is invalid")]
+    InvalidBuiltinBridgePreset,
+    #[error("the built-in bridge preset has not been resolved from a verified Expert Bundle")]
+    MissingBuiltinBridgeConfig,
+    #[error("a built-in bridge configuration was supplied without selecting a preset")]
+    UnexpectedBuiltinBridgeConfig,
     #[error("WebTunnel SNI must be a valid DNS hostname")]
     InvalidSniHostname,
     #[error("A bridge record is empty, too long, or contains unsafe characters")]
