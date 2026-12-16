@@ -7,5 +7,6 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
-tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync"] }
+tokio = { version = "1.48", features = ["macros", "rt-multi-thread", "sync", "time"] }
 torproxy-tor = { path = "../torproxy-tor" }
+torproxy-proxy = { path = "../torproxy-proxy" }

@@ -34,15 +34,15 @@ A feature is complete only when behavior, failure handling, persistence, and aut
 
 ## Local proxy and routing
 
-- [ ] Stable SOCKS5 gateway
+- [x] Stable loopback SOCKS5 gateway with bounded sessions, managed-worker failover, traffic counters and fail-closed behavior
 - [ ] SOCKS5 authentication for opted-in LAN clients
 - [ ] HTTP proxy absolute-form support
 - [ ] HTTPS CONNECT and raw TCP relay
-- [ ] Bounded client concurrency and relay cancellation
+- [x] Bounded client concurrency and bounded shutdown/drain behavior
 - [ ] Shared blocked-host/direct-exclusion policy
 - [ ] IDNA and hostname wildcard semantics
 - [ ] Remote DNS through SOCKS5H
-- [ ] Explicit route behavior with no silent direct fallback
+- [x] Explicit route behavior with no silent direct fallback
 - [ ] Traffic accounting and SQLite history
 - [ ] IP verification through the configured proxy path
 

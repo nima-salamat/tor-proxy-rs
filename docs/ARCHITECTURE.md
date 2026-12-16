@@ -15,7 +15,7 @@ The target is not a new Tor implementation. Tor remains the managed routing engi
 | torproxy-ui | egui presentation shell | Initial |
 | torproxy-desktop | Native executable and composition root | Initial |
 | torproxy-runtime | Single-owner primary Tor lifecycle actor, cancellation, snapshots and bounded logs | First runtime slice |
-| torproxy-proxy (planned) | SOCKS gateway, HTTP proxy and host policy | Planned |
+| torproxy-proxy | Bounded loopback SOCKS5 gateway with managed-worker failover and no direct fallback | SOCKS gateway slice |
 | torproxy-services (planned) | Custom profiles, Developer Tor and Onion Services | Planned |
 | torproxy-tunnel (planned) | sing-box lifecycle and privileged helper | Planned |
 | torproxy-platform (planned) | Windows/Linux system proxy, process and desktop adapters | Planned |

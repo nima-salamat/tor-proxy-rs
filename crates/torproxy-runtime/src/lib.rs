@@ -6,10 +6,14 @@
 //! the exclusive DataDirectory lock.
 
 use std::collections::VecDeque;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
 use thiserror::Error;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::time::{interval, MissedTickBehavior};
 
+use torproxy_proxy::{GatewayMetricsSnapshot, SocksGateway, SocksGatewayConfig};
 use torproxy_tor::{TorLaunchConfig, TorLogLine, TorLogStream, TorProcess, TorStopReport};
 
 const COMMAND_CAPACITY: usize = 32;
@@ -27,6 +31,7 @@ pub enum RuntimeState {
         pid: u32,
         socks_address: String,
         control_address: String,
+        gateway_address: String,
         bootstrap_ms: u128,
     },
     Failed {
@@ -37,6 +42,7 @@ pub enum RuntimeState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeSnapshot {
     pub state: RuntimeState,
+    pub gateway_metrics: Option<GatewayMetricsSnapshot>,
     pub recent_logs: VecDeque<TorLogLine>,
 }
 
@@ -44,6 +50,7 @@ impl Default for RuntimeSnapshot {
     fn default() -> Self {
         Self {
             state: RuntimeState::Stopped,
+            gateway_metrics: None,
             recent_logs: VecDeque::new(),
         }
     }
@@ -61,6 +68,8 @@ pub enum RuntimeError {
     Cancelled,
     #[error("Tor runtime operation failed: {0}")]
     Tor(String),
+    #[error("Local SOCKS gateway operation failed: {0}")]
+    Proxy(String),
 }
 
 enum RuntimeCommand {
@@ -140,12 +149,34 @@ impl TorRuntimeHandle {
     }
 }
 
-/// Spawn a Tor runtime actor on the current Tokio runtime.
+/// Runtime-owned local gateway configuration.
+#[derive(Debug, Clone)]
+pub struct RuntimeConfig {
+    pub gateway_listen_address: SocketAddr,
+}
+
+impl Default for RuntimeConfig {
+    fn default() -> Self {
+        Self {
+            gateway_listen_address: SocketAddr::new(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                9_155,
+            ),
+        }
+    }
+}
+
+/// Spawn a Tor runtime actor with the default loopback SOCKS gateway on port 9155.
 pub fn spawn_tor_runtime() -> TorRuntimeHandle {
+    spawn_tor_runtime_with_config(RuntimeConfig::default())
+}
+
+/// Spawn a Tor runtime actor with an explicit gateway bind address.
+pub fn spawn_tor_runtime_with_config(config: RuntimeConfig) -> TorRuntimeHandle {
     let (commands, receiver) = mpsc::channel(COMMAND_CAPACITY);
     let (snapshot_sender, snapshot) = watch::channel(RuntimeSnapshot::default());
 
-    tokio::spawn(run_actor(receiver, snapshot_sender));
+    tokio::spawn(run_actor(receiver, snapshot_sender, config));
 
     TorRuntimeHandle { commands, snapshot }
 }
@@ -153,25 +184,30 @@ pub fn spawn_tor_runtime() -> TorRuntimeHandle {
 async fn run_actor(
     mut commands: mpsc::Receiver<RuntimeCommand>,
     snapshot: watch::Sender<RuntimeSnapshot>,
+    config: RuntimeConfig,
 ) {
     let mut process: Option<TorProcess> = None;
+    let mut gateway: Option<SocksGateway> = None;
     let mut log_receiver: Option<broadcast::Receiver<TorLogLine>> = None;
+    let mut metrics_tick = interval(Duration::from_secs(1));
+    metrics_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
 
     loop {
         let event = tokio::select! {
             command = commands.recv() => ActorEvent::Command(command),
             log = next_log(&mut log_receiver) => ActorEvent::Log(log),
+            _ = metrics_tick.tick() => ActorEvent::Metrics,
         };
 
         match event {
-            ActorEvent::Command(Some(RuntimeCommand::Connect { config, response })) => {
+            ActorEvent::Command(Some(RuntimeCommand::Connect { config: tor_config, response })) => {
                 if process.is_some() {
                     let _ = response.send(Err(RuntimeError::Busy));
                     continue;
                 }
 
                 set_state(&snapshot, RuntimeState::Starting);
-                let outcome = start_interruptibly(config, &mut commands, &snapshot).await;
+                let outcome = start_interruptibly(tor_config, &mut commands, &snapshot).await;
 
                 let StartOutcome {
                     result,
@@ -199,18 +235,43 @@ async fn run_actor(
                     }
                     Ok(started) => {
                         let report = started.start_report().clone();
-                        log_receiver = Some(started.subscribe_logs());
-                        process = Some(started);
-                        set_state(
-                            &snapshot,
-                            RuntimeState::BootstrappedUnverified {
-                                pid: report.pid,
-                                socks_address: report.socks_address,
-                                control_address: report.control_address,
-                                bootstrap_ms: report.bootstrap_duration.as_millis(),
-                            },
-                        );
-                        let _ = response.send(Ok(()));
+                        match start_gateway_for_tor(&started, config.gateway_listen_address).await {
+                            Ok(running_gateway) => {
+                                let gateway_address = running_gateway.local_address().to_string();
+                                set_gateway_metrics(&snapshot, Some(running_gateway.metrics()));
+                                log_receiver = Some(started.subscribe_logs());
+                                process = Some(started);
+                                gateway = Some(running_gateway);
+                                set_state(
+                                    &snapshot,
+                                    RuntimeState::BootstrappedUnverified {
+                                        pid: report.pid,
+                                        socks_address: report.socks_address,
+                                        control_address: report.control_address,
+                                        gateway_address,
+                                        bootstrap_ms: report.bootstrap_duration.as_millis(),
+                                    },
+                                );
+                                let _ = response.send(Ok(()));
+                            }
+                            Err(error) => {
+                                let cleanup = started.stop().await.map_err(runtime_tor_error);
+                                let error = match cleanup {
+                                    Ok(_) => error,
+                                    Err(cleanup_error) => RuntimeError::Proxy(format!(
+                                        "{error}; Tor cleanup also failed: {cleanup_error}"
+                                    )),
+                                };
+                                set_gateway_metrics(&snapshot, None);
+                                set_state(
+                                    &snapshot,
+                                    RuntimeState::Failed {
+                                        reason: error.to_string(),
+                                    },
+                                );
+                                let _ = response.send(Err(error));
+                            }
+                        }
                     }
                     Err(error) => {
                         let cancelled = matches!(&error, torproxy_tor::TorError::Cancelled);
@@ -257,14 +318,28 @@ async fn run_actor(
             }
             ActorEvent::Command(Some(RuntimeCommand::Disconnect { response })) => {
                 let Some(running) = process.take() else {
-                    set_state(&snapshot, RuntimeState::Stopped);
-                    let _ = response.send(Err(RuntimeError::NotRunning));
+                    if let Err(error) = stop_gateway(gateway.take()).await {
+                        set_state(
+                            &snapshot,
+                            RuntimeState::Failed {
+                                reason: error.to_string(),
+                            },
+                        );
+                        let _ = response.send(Err(error));
+                    } else {
+                        set_gateway_metrics(&snapshot, None);
+                        set_state(&snapshot, RuntimeState::Stopped);
+                        let _ = response.send(Err(RuntimeError::NotRunning));
+                    }
                     continue;
                 };
 
                 log_receiver = None;
                 set_state(&snapshot, RuntimeState::Stopping);
-                let result = running.stop().await.map(Some).map_err(runtime_tor_error);
+                let gateway_result = stop_gateway(gateway.take()).await;
+                set_gateway_metrics(&snapshot, None);
+                let tor_result = running.stop().await.map(Some).map_err(runtime_tor_error);
+                let result = combine_disconnect_results(gateway_result, tor_result);
                 set_state_from_stop(&snapshot, result.clone());
                 let _ = response.send(result);
             }
@@ -277,28 +352,27 @@ async fn run_actor(
                 let _ = response.send(result);
             }
             ActorEvent::Command(Some(RuntimeCommand::Shutdown { response })) => {
-                log_receiver = None;
-                let result = match process.take() {
-                    Some(running) => {
-                        set_state(&snapshot, RuntimeState::Stopping);
-                        running.stop().await.map(|_| ()).map_err(runtime_tor_error)
-                    }
+                set_state(&snapshot, RuntimeState::Stopping);
+                let gateway_result = stop_gateway(gateway.take()).await;
+                set_gateway_metrics(&snapshot, None);
+                let tor_result = match process.take() {
+                    Some(running) => running.stop().await.map(|_| ()).map_err(runtime_tor_error),
                     None => Ok(()),
                 };
+                let result = combine_shutdown_results(gateway_result, tor_result);
                 set_state_from_stop(&snapshot, result.clone());
                 let _ = response.send(result);
                 return;
             }
-            ActorEvent::Command(Some(RuntimeCommand::Connect { response, .. })) => {
-                let _ = response.send(Err(RuntimeError::Busy));
-            }
             ActorEvent::Command(None) => {
-                log_receiver = None;
-                if let Some(running) = process.take() {
-                    set_state(&snapshot, RuntimeState::Stopping);
-                    let result = running.stop().await.map(|_| ()).map_err(runtime_tor_error);
-                    set_state_from_stop(&snapshot, result);
-                }
+                let gateway_result = stop_gateway(gateway.take()).await;
+                set_gateway_metrics(&snapshot, None);
+                let tor_result = match process.take() {
+                    Some(running) => running.stop().await.map(|_| ()).map_err(runtime_tor_error),
+                    None => Ok(()),
+                };
+                let result = combine_shutdown_results(gateway_result, tor_result);
+                set_state_from_stop(&snapshot, result);
                 return;
             }
             ActorEvent::Log(Some(Ok(log))) => push_log(&snapshot, log),
@@ -317,13 +391,74 @@ async fn run_actor(
                 log_receiver = None;
             }
             ActorEvent::Log(None) => {}
+            ActorEvent::Metrics => {
+                let metrics = gateway.as_ref().map(SocksGateway::metrics);
+                set_gateway_metrics(&snapshot, metrics);
+            }
         }
+    }
+}
+
+async fn start_gateway_for_tor(
+    tor: &TorProcess,
+    listen_address: SocketAddr,
+) -> Result<SocksGateway, RuntimeError> {
+    let upstream = tor
+        .start_report()
+        .socks_address
+        .parse::<SocketAddr>()
+        .map_err(|error| {
+            RuntimeError::Proxy(format!("Managed Tor SOCKS address is invalid: {error}"))
+        })?;
+
+    SocksGateway::start(SocksGatewayConfig::new(listen_address, vec![upstream]))
+        .await
+        .map_err(|error| RuntimeError::Proxy(error.to_string()))
+}
+
+async fn stop_gateway(gateway: Option<SocksGateway>) -> Result<(), RuntimeError> {
+    match gateway {
+        Some(gateway) => gateway
+            .shutdown()
+            .await
+            .map(|_| ())
+            .map_err(|error| RuntimeError::Proxy(error.to_string())),
+        None => Ok(()),
+    }
+}
+
+fn combine_disconnect_results(
+    gateway_result: Result<(), RuntimeError>,
+    tor_result: Result<Option<TorStopReport>, RuntimeError>,
+) -> Result<Option<TorStopReport>, RuntimeError> {
+    match (gateway_result, tor_result) {
+        (Ok(()), Ok(report)) => Ok(report),
+        (Err(proxy_error), Ok(_)) => Err(proxy_error),
+        (Ok(()), Err(tor_error)) => Err(tor_error),
+        (Err(proxy_error), Err(tor_error)) => Err(RuntimeError::Proxy(format!(
+            "{proxy_error}; Tor shutdown also failed: {tor_error}"
+        ))),
+    }
+}
+
+fn combine_shutdown_results(
+    gateway_result: Result<(), RuntimeError>,
+    tor_result: Result<(), RuntimeError>,
+) -> Result<(), RuntimeError> {
+    match (gateway_result, tor_result) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(proxy_error), Ok(())) => Err(proxy_error),
+        (Ok(()), Err(tor_error)) => Err(tor_error),
+        (Err(proxy_error), Err(tor_error)) => Err(RuntimeError::Proxy(format!(
+            "{proxy_error}; Tor shutdown also failed: {tor_error}"
+        ))),
     }
 }
 
 enum ActorEvent {
     Command(Option<RuntimeCommand>),
     Log(Option<Result<TorLogLine, broadcast::error::RecvError>>),
+    Metrics,
 }
 
 struct StartOutcome {
@@ -413,6 +548,13 @@ fn push_log(sender: &watch::Sender<RuntimeSnapshot>, log: TorLogLine) {
             snapshot.recent_logs.pop_front();
         }
     });
+}
+
+fn set_gateway_metrics(
+    sender: &watch::Sender<RuntimeSnapshot>,
+    metrics: Option<GatewayMetricsSnapshot>,
+) {
+    sender.send_modify(|snapshot| snapshot.gateway_metrics = metrics);
 }
 
 fn set_state_from_stop<T>(
