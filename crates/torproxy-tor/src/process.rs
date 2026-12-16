@@ -798,7 +798,7 @@ fn emit_log_line(
 
 #[cfg(test)]
 mod tests {
-    use super::{emit_log_line, torrc_quote, write_torrc};
+    use super::{emit_log_line, torrc_quote, transport_exec_path, write_torrc};
     use crate::{BuiltinBridge, TorLaunchConfig, TorLogStream};
     use std::fs;
     use std::path::Path;
@@ -853,6 +853,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         let plugin_directory = root.join("pluggable_transports");
         fs::create_dir_all(&plugin_directory).unwrap();
+        fs::create_dir_all(root.join("data")).unwrap();
         let executable = plugin_directory.join(if cfg!(windows) {
             "lyrebird.exe"
         } else {
