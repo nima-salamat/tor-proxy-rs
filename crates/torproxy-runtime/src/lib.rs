@@ -436,10 +436,7 @@ async fn run_actor(
                 }
 
                 log_receiver = None;
-                cancel_verification(
-                    &mut verification_task,
-                    &mut pending_verification_response,
-                );
+                cancel_verification(&mut verification_task, &mut pending_verification_response);
                 set_state(&snapshot, RuntimeState::Stopping);
                 let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                 set_gateway_metrics(&snapshot, None);
@@ -785,9 +782,7 @@ async fn next_verification(
 }
 
 fn cancel_verification(
-    task: &mut Option<
-        tokio::task::JoinHandle<Result<EgressVerification, EgressVerificationError>>,
-    >,
+    task: &mut Option<tokio::task::JoinHandle<Result<EgressVerification, EgressVerificationError>>>,
     response: &mut Option<oneshot::Sender<Result<EgressVerification, RuntimeError>>>,
 ) {
     if let Some(task) = task.take() {
