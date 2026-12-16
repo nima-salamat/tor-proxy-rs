@@ -405,9 +405,9 @@ fn resolve_transport_declaration(
 
 fn validate_transport_filename(raw: &str) -> Result<String, BuiltinBridgeError> {
     let value = raw.replace('\\', "/");
-    let filename = if value.contains("\${pt_path}") || value.contains("\${pt_extension}") {
-        let path_placeholder = "\${pt_path}";
-        let extension_placeholder = "\${pt_extension}";
+    let filename = if value.contains(r"${pt_path}") || value.contains(r"${pt_extension}") {
+        let path_placeholder = r"${pt_path}";
+        let extension_placeholder = r"${pt_extension}";
         if value.matches(path_placeholder).count() != 1 || !value.starts_with(path_placeholder) {
             return Err(BuiltinBridgeError::InvalidPresetData);
         }
@@ -451,7 +451,7 @@ fn validate_transport_filename(raw: &str) -> Result<String, BuiltinBridgeError> 
         components.last().copied().unwrap_or_default().to_owned()
     };
     if filename.is_empty()
-        || !filename.bytes().next().is_some_and(u8::is_ascii_alphanumeric)
+        || !filename.bytes().next().is_some_and(|byte| byte.is_ascii_alphanumeric())
         || !filename.bytes().all(|byte| {
             byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'-')
         })
