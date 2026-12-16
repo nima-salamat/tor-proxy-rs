@@ -735,10 +735,10 @@ impl TorProxyApp {
         let selected = self.page == page;
         let text = RichText::new(format!("{}   {}", page.icon(), page.title()));
         let label = if selected { text.strong() } else { text };
-
+        ui.add_space(2.0);
         if ui
             .add_sized(
-                [ui.available_width(), 34.0],
+                [ui.available_width(), 38.0],
                 egui::Button::selectable(selected, label),
             )
             .clicked()
@@ -759,7 +759,7 @@ impl TorProxyApp {
     }
 
     fn render_navigation(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(6.0);
+        ui.add_space(14.0);
         ui.horizontal(|ui| {
             ui.label(
                 RichText::new("◉")
@@ -778,7 +778,7 @@ impl TorProxyApp {
             });
         });
 
-        ui.add_space(22.0);
+        ui.add_space(28.0);
         Self::nav_section(ui, "Workspace");
         self.nav_item(ui, Page::Home);
 
@@ -1266,6 +1266,13 @@ impl TorProxyApp {
     }
 
     fn render_settings(&mut self, ui: &mut egui::Ui) {
+        let config_path = self.config_store.as_ref()
+            .map(|store| store.path().display().to_string())
+            .unwrap_or_else(|| "Unavailable".to_owned());
+        let data_path = user_data_directory()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|error| error.to_string());
+
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.heading("Appearance");
             ui.add_space(8.0);
@@ -1347,12 +1354,12 @@ impl TorProxyApp {
             setting_row(
                 ui,
                 "Config file",
-                self.config_store.as_ref().map(|store| store.path().to_string_lossy().as_ref().to_owned()).as_deref().unwrap_or("Unavailable"),
+                &config_path,
             );
             setting_row(
                 ui,
                 "Data directory",
-                &user_data_directory().map(|path| path.display().to_string()).unwrap_or_else(|error| error.to_string()),
+                &data_path,
             );
             if let Some(error) = &self.config_storage_error {
                 ui.label(RichText::new(error).size(10.0).color(Color32::from_rgb(238, 106, 112)));
