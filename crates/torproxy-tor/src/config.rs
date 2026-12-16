@@ -15,6 +15,10 @@ pub struct TorLaunchConfig {
     pub control_port: u16,
     pub dns_port: Option<u16>,
     pub bridges: Vec<String>,
+    /// Path to the bundle-owned pluggable transport executable (Lyrebird).
+    pub transport_executable: Option<PathBuf>,
+    pub webtunnel_sni_imitation: String,
+    pub webtunnel_use_default_tls: bool,
     pub startup_timeout: Duration,
     pub shutdown_timeout: Duration,
 }
@@ -33,6 +37,9 @@ impl TorLaunchConfig {
             control_port,
             dns_port: None,
             bridges: Vec::new(),
+            transport_executable: None,
+            webtunnel_sni_imitation: String::new(),
+            webtunnel_use_default_tls: true,
             startup_timeout: Duration::from_secs(180),
             shutdown_timeout: Duration::from_secs(5),
         }
@@ -68,6 +75,29 @@ impl TorLaunchConfig {
             return Err(TorConfigError::TooManyBridges);
         }
 
+        let uses_pluggable_transport = self.bridges.iter().any(|bridge| {
+            bridge.split_whitespace().next().is_some_and(|transport| {
+                matches!(transport.to_ascii_lowercase().as_str(), "obfs4" | "snowflake" | "webtunnel" | "meek_lite")
+            })
+        });
+        if uses_pluggable_transport {
+            let executable = self.transport_executable.as_ref()
+                .ok_or(TorConfigError::MissingTransportExecutable)?;
+            if !executable.is_file() {
+                return Err(TorConfigError::MissingTransportExecutable);
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if executable.metadata()?.permissions().mode() & 0o111 == 0 {
+                    return Err(TorConfigError::MissingTransportExecutable);
+                }
+            }
+        }
+        if !self.webtunnel_sni_imitation.is_empty() {
+            validate_sni_hostname(&self.webtunnel_sni_imitation)?;
+        }
+
         for bridge in &self.bridges {
             let value = bridge.trim();
             if value.is_empty()
@@ -99,10 +129,30 @@ pub enum TorConfigError {
     InvalidShutdownTimeout,
     #[error("At most 256 bridge records can be configured for one Tor process")]
     TooManyBridges,
+    #[error("The selected bridge transport requires the Lyrebird executable beside Tor")]
+    MissingTransportExecutable,
+    #[error("WebTunnel SNI must be a valid DNS hostname")]
+    InvalidSniHostname,
     #[error("A bridge record is empty, too long, or contains unsafe characters")]
     InvalidBridgeRecord,
     #[error("Tor executable and data directory paths are required")]
     MissingPath,
+}
+
+fn validate_sni_hostname(value: &str) -> Result<(), TorConfigError> {
+    if value.len() > 253 || value.parse::<std::net::IpAddr>().is_ok() {
+        return Err(TorConfigError::InvalidSniHostname);
+    }
+    let labels: Vec<&str> = value.split('.').collect();
+    if labels.len() < 2 || labels.iter().any(|label| {
+        label.is_empty() || label.len() > 63
+            || !label.as_bytes()[0].is_ascii_alphanumeric()
+            || !label.as_bytes()[label.len() - 1].is_ascii_alphanumeric()
+            || !label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    }) {
+        return Err(TorConfigError::InvalidSniHostname);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
