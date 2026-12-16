@@ -198,38 +198,54 @@ fn parse_authority(authority: &str) -> Result<(String, u16), String> {
     Ok((host, port))
 }
 
-fn bridge_start_at(line: &str, offset: usize) -> bool {
-    let candidate = &line[offset..];
-    let candidate = if candidate.get(..7).is_some_and(|prefix| prefix.eq_ignore_ascii_case("bridge ")) {
-        candidate[7..].trim_start()
-    } else {
-        candidate
-    };
-    let mut words = candidate.split_whitespace();
-    let Some(first) = words.next() else { return false };
+fn bridge_start_end(line: &str, offset: usize) -> Option<usize> {
+    let mut candidate = &line[offset..];
+    if candidate
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("bridge "))
+    {
+        candidate = candidate[7..].trim_start();
+    }
+    let mut fields = candidate.split_whitespace();
+    let first = fields.next()?;
     let authority = if SUPPORTED_BRIDGE_TRANSPORTS
         .contains(&first.trim_matches(['"', '\'']).to_ascii_lowercase().as_str())
     {
-        let Some(authority) = words.next() else { return false };
-        authority
+        fields.next()?
     } else {
         first
     };
-    parse_authority(authority.trim_matches(['"', '\''])).is_ok()
+    parse_authority(authority.trim_matches(['"', '\''])).ok()?;
+    let relative = line[offset..].find(authority)?;
+    Some(offset + relative + authority.len())
 }
 
 fn split_bridge_candidates(line: &str) -> Vec<String> {
     let mut starts = Vec::new();
-    for (offset, character) in line.char_indices() {
-        if offset != 0 && !line[..offset].chars().next_back().is_some_and(char::is_whitespace) {
+    let mut offset = 0usize;
+    while offset < line.len() {
+        let character = line[offset..].chars().next().expect("offset is a UTF-8 boundary");
+        let at_boundary = offset == 0
+            || line[..offset]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        if at_boundary
+            && let Some(end) = bridge_start_end(line, offset)
+        {
+            starts.push(offset);
+            offset = end;
             continue;
         }
-        if bridge_start_at(line, offset) {
-            starts.push(offset);
-        }
+        offset += character.len_utf8();
     }
+
     if starts.is_empty() {
-        return vec![line.trim_matches(|character: char| character.is_ascii_whitespace() || character == ',' || character == ';').to_owned()];
+        return vec![line
+            .trim_matches(|character: char| {
+                character.is_ascii_whitespace() || character == ',' || character == ';'
+            })
+            .to_owned()];
     }
 
     let mut chunks = Vec::new();
