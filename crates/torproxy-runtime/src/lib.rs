@@ -322,11 +322,10 @@ async fn run_actor(
                                         let _ = response.send(Ok(()));
                                     }
                                     Err(http_error) => {
-                                        let gateway_cleanup = running_gateway
-                                            .shutdown()
-                                            .await
-                                            .map(|_| ())
-                                            .map_err(|error| RuntimeError::Proxy(error.to_string()));
+                                        let gateway_cleanup =
+                                            running_gateway.shutdown().await.map(|_| ()).map_err(
+                                                |error| RuntimeError::Proxy(error.to_string()),
+                                            );
                                         let tor_cleanup = started
                                             .stop()
                                             .await
@@ -417,10 +416,7 @@ async fn run_actor(
             }
             ActorEvent::Command(Some(RuntimeCommand::Disconnect { response })) => {
                 if process.is_none() {
-                    cancel_verification(
-                        &mut verification_task,
-                        &mut pending_verification_response,
-                    );
+                    cancel_verification(&mut verification_task, &mut pending_verification_response);
                     let proxy_result = stop_proxy_stack(http_proxy.take(), gateway.take()).await;
                     set_gateway_metrics(&snapshot, None);
                     set_http_metrics(&snapshot, None);
@@ -475,12 +471,8 @@ async fn run_actor(
                 } else {
                     set_bootstrapped_unverified(&snapshot);
                     pending_verification_response = Some(response);
-                    let gateway_address = gateway
-                        .as_ref()
-                        .expect("checked above")
-                        .local_address();
-                    verification_task =
-                        Some(tokio::spawn(verify_tor_egress(gateway_address)));
+                    let gateway_address = gateway.as_ref().expect("checked above").local_address();
+                    verification_task = Some(tokio::spawn(verify_tor_egress(gateway_address)));
                 }
             }
             ActorEvent::Command(Some(RuntimeCommand::Shutdown { response })) => {
@@ -698,7 +690,9 @@ fn combine_shutdown_results(
 enum ActorEvent {
     Command(Option<RuntimeCommand>),
     Log(Option<Result<TorLogLine, broadcast::error::RecvError>>),
-    Verification(Option<Result<Result<EgressVerification, EgressVerificationError>, tokio::task::JoinError>>),
+    Verification(
+        Option<Result<Result<EgressVerification, EgressVerificationError>, tokio::task::JoinError>>,
+    ),
     Metrics,
 }
 
@@ -782,9 +776,7 @@ async fn next_log(
 }
 
 async fn next_verification(
-    task: &mut Option<
-        tokio::task::JoinHandle<Result<EgressVerification, EgressVerificationError>>,
-    >,
+    task: &mut Option<tokio::task::JoinHandle<Result<EgressVerification, EgressVerificationError>>>,
 ) -> Option<Result<Result<EgressVerification, EgressVerificationError>, tokio::task::JoinError>> {
     match task {
         Some(task) => Some(task.await),
@@ -806,17 +798,11 @@ fn cancel_verification(
     }
 }
 
-fn set_verification_error(
-    sender: &watch::Sender<RuntimeSnapshot>,
-    error: Option<String>,
-) {
+fn set_verification_error(sender: &watch::Sender<RuntimeSnapshot>, error: Option<String>) {
     sender.send_modify(|snapshot| snapshot.verification_error = error);
 }
 
-fn set_verified_state(
-    sender: &watch::Sender<RuntimeSnapshot>,
-    verification: &EgressVerification,
-) {
+fn set_verified_state(sender: &watch::Sender<RuntimeSnapshot>, verification: &EgressVerification) {
     sender.send_modify(|snapshot| {
         if let RuntimeState::BootstrappedUnverified {
             pid,

@@ -86,8 +86,7 @@ pub async fn verify_tor_egress(
     let mut body = Vec::with_capacity(256);
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        let chunk = chunk
-            .map_err(|error| EgressVerificationError::Network(error.to_string()))?;
+        let chunk = chunk.map_err(|error| EgressVerificationError::Network(error.to_string()))?;
         if body.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
             return Err(EgressVerificationError::ResponseTooLarge);
         }
@@ -97,12 +96,9 @@ pub async fn verify_tor_egress(
     parse_tor_check_response(&body)
 }
 
-fn parse_tor_check_response(
-    body: &[u8],
-) -> Result<EgressVerification, EgressVerificationError> {
-    let response: TorCheckResponse = serde_json::from_slice(body).map_err(|error| {
-        EgressVerificationError::InvalidResponse(error.to_string())
-    })?;
+fn parse_tor_check_response(body: &[u8]) -> Result<EgressVerification, EgressVerificationError> {
+    let response: TorCheckResponse = serde_json::from_slice(body)
+        .map_err(|error| EgressVerificationError::InvalidResponse(error.to_string()))?;
     let exit_ip = response.ip.parse::<IpAddr>().map_err(|error| {
         EgressVerificationError::InvalidResponse(format!(
             "The check endpoint returned an invalid IP address: {error}"
